@@ -1,0 +1,96 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  background: #f8fafc;
+  color: #0f172a;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Touch-friendly React Flow controls */
+.react-flow__controls-button {
+  width: 40px;
+  height: 40px;
+}
+
+.prose-report h1 {
+  font-size: 1.5rem;
+  line-height: 1.25;
+  font-weight: 700;
+  margin: 0 0 0.75rem;
+}
+
+.prose-report h2 {
+  font-size: 1.2rem;
+  font-weight: 700;
+  margin: 1.5rem 0 0.5rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 2px solid #0f172a;
+}
+
+.prose-report h3 {
+  font-size: 1.05rem;
+  font-weight: 700;
+  margin: 1rem 0 0.35rem;
+}
+
+.prose-report p {
+  margin: 0.6rem 0;
+  line-height: 1.6;
+}
+
+.prose-report ul,
+.prose-report ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+  line-height: 1.6;
+}
+
+.prose-report ul {
+  list-style: disc;
+}
+
+.prose-report ol {
+  list-style: decimal;
+}
+
+.prose-report li {
+  margin-bottom: 0.3rem;
+}
+
+.prose-report blockquote {
+  border-left: 4px solid #0f172a;
+  background: #f1f5f9;
+  padding: 0.6rem 0.9rem;
+  margin: 0.75rem 0;
+  font-weight: 600;
+}
+
+.prose-report table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0 1rem;
+  font-size: 0.92rem;
+}
+
+.prose-report th,
+.prose-report td {
+  border: 1px solid #64748b;
+  padding: 0.4rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose-report th {
+  background: #e2e8f0;
+}
+
+.prose-report a {
+  color: #1d4ed8;
+  text-decoration: underline;
+}

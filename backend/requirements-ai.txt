@@ -1,0 +1,6 @@
+# Optional heavy local AI extras (installed on the Windows Hub).
+# Keep these OUT of requirements.txt so CI core tests stay light; every import is lazy.
+lancedb>=0.13
+faster-whisper>=1.0
+weasyprint>=62
+Pillow>=10.3

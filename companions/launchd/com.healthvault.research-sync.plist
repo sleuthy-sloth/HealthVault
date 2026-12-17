@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  HealthVault research browser sync — runs every 15 minutes on the MacBook.
+  Copy via scripts/install_mac.sh --install-launchd (it replaces the __PLACEHOLDERS__).
+  Reads ONLY the dedicated research browser profile, then POSTs new URLs to the Hub.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.healthvault.research-sync</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PYTHON_BIN__</string>
+    <string>__REPO_ROOT__/companions/mac_browser_sync.py</string>
+    <string>--profile-dir</string>
+    <string>__PROFILE_DIR__</string>
+    <string>--hub</string>
+    <string>__HUB_URL__</string>
+    <string>--state</string>
+    <string>__HOME__/.healthvault/browser_sync_state.json</string>
+  </array>
+
+  <key>StartInterval</key>
+  <integer>900</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/healthvault-research-sync.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/healthvault-research-sync.log</string>
+</dict>
+</plist>

@@ -1,0 +1,666 @@
+"""Provider Update Report generator: static Markdown + print-ready PDF."""
+from __future__ import annotations
+
+import datetime as dt
+import html as html_lib
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from ..config import Settings
+from .llm import LLMUnavailable, load_prompt
+from .terminology import DISCLAIMER
+from .vault import (
+    MEDIA_DIR,
+    MEDS_DIR,
+    PROVIDERS_DIR,
+    REPORTS_DIR,
+    RESEARCH_DIR,
+    SYMPTOMS_DIR,
+    iter_notes,
+    now,
+    parse_datetime,
+    slugify,
+    unique_path,
+    wikilink,
+    write_note,
+)
+
+TITLE = "Patient-Reported Symptom Summary & Clinical Terminology Reference"
+
+
+def _rel(vault: Path, path: Path) -> str:
+    return str(Path(path).relative_to(Path(vault))).replace("\\", "/")
+
+
+def _iso(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (dt.datetime, dt.date)):
+        return value.isoformat()
+    return str(value)
+
+
+def list_providers(vault: Path) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for path, meta, _body in iter_notes(vault, PROVIDERS_DIR):
+        out.append(
+            {
+                "id": str(meta.get("id") or path.stem),
+                "name": str(meta.get("name") or path.stem),
+                "specialty": str(meta.get("specialty") or ""),
+                "last_visit": _iso(meta.get("last_visit")),
+                "next_visit": _iso(meta.get("next_visit")),
+                "focus_areas": meta.get("focus_areas") or [],
+                "path": _rel(vault, path),
+                "has_report": False,
+            }
+        )
+    # Mark providers that already have at least one report.
+    reported = {str(m.get("provider_id") or "") for _, m, _ in iter_notes(vault, REPORTS_DIR)}
+    for p in out:
+        p["has_report"] = p["id"] in reported
+    out.sort(key=lambda p: (p.get("next_visit") or "9999", p.get("name") or ""))
+    return out
+
+
+def find_provider(vault: Path, provider_id: str) -> tuple[Path, dict] | None:
+    key = (provider_id or "").strip()
+    if not key:
+        return None
+    lower, slug = key.lower(), slugify(key)
+    for path, meta, _body in iter_notes(vault, PROVIDERS_DIR):
+        candidates = {
+            str(meta.get("id") or "").lower(),
+            path.stem.lower(),
+            str(meta.get("name") or "").lower(),
+            slugify(str(meta.get("name") or "")),
+        }
+        if lower in candidates or slug in {slugify(c) for c in candidates if c}:
+            return path, meta
+    return None
+
+
+def _severity_trend(symptoms: list[dict[str, Any]]) -> dict[str, Any]:
+    points = [(s["date"], s["severity"]) for s in symptoms if s.get("severity") is not None]
+    if not points:
+        return {"count": 0, "first": None, "last": None, "max": None, "avg": None, "direction": "unknown"}
+    points.sort(key=lambda p: p[0])
+    values = [v for _, v in points]
+    first, last = values[0], values[-1]
+    avg = round(sum(values) / len(values), 1)
+    if first is None or last is None:
+        direction = "unknown"
+    elif last - first >= 1:
+        direction = "worsening"
+    elif first - last >= 1:
+        direction = "improving"
+    else:
+        direction = "stable"
+    return {
+        "count": len(values),
+        "first": first,
+        "last": last,
+        "max": max(values),
+        "avg": avg,
+        "direction": direction,
+    }
+
+
+def gather_report_data(settings: Settings, provider_meta: dict) -> dict[str, Any]:
+    vault = settings.vault
+    last_visit = parse_datetime(provider_meta.get("last_visit"))
+    since_iso = last_visit.date().isoformat() if last_visit else None
+
+    # --- Symptoms since last visit ---------------------------------------
+    symptoms: list[dict[str, Any]] = []
+    for path, meta, _body in iter_notes(vault, SYMPTOMS_DIR):
+        when = parse_datetime(meta.get("date"))
+        if when is None:
+            continue
+        if last_visit is not None and when < last_visit:
+            continue
+        symptoms.append(
+            {
+                "id": str(meta.get("id") or path.stem),
+                "date": when,
+                "severity": meta.get("severity") if isinstance(meta.get("severity"), (int, float)) else None,
+                "raw_description": str(meta.get("raw_description") or "").strip(),
+                "clinical_terms": meta.get("clinical_terms") or [],
+                "body_systems": meta.get("body_systems") or [],
+                "related_media": [str(x) for x in (meta.get("related_media") or [])],
+                "related_research": [str(x) for x in (meta.get("related_research") or [])],
+                "path": _rel(vault, path),
+            }
+        )
+    symptoms.sort(key=lambda s: s["date"])
+
+    # --- Medication changes since last visit ------------------------------
+    med_changes: list[dict[str, Any]] = []
+    meds: list[dict[str, Any]] = []
+    for path, meta, _body in iter_notes(vault, MEDS_DIR):
+        med = {
+            "id": str(meta.get("id") or path.stem),
+            "name": str(meta.get("name") or path.stem),
+            "dosage": str(meta.get("dosage") or ""),
+            "frequency": str(meta.get("frequency") or ""),
+            "status": str(meta.get("status") or ""),
+            "started": _iso(meta.get("started")),
+        }
+        started = parse_datetime(meta.get("started"))
+        if started is not None and (last_visit is None or started > last_visit):
+            med_changes.append(
+                {
+                    "date": started.date().isoformat(),
+                    "medication": med["name"],
+                    "change": f"Started {med['name']} {med['dosage']} {med['frequency']}".strip(),
+                    "reason": "New medication",
+                    "path": _rel(vault, path),
+                }
+            )
+        if med["status"] in {"active", "paused", "discontinued"}:
+            meds.append(med)
+        for entry in meta.get("changelog") or []:
+            if not isinstance(entry, dict):
+                continue
+            when = parse_datetime(entry.get("date"))
+            if when is None:
+                continue
+            if last_visit is not None and when <= last_visit:
+                continue
+            med_changes.append(
+                {
+                    "date": when.date().isoformat(),
+                    "medication": med["name"],
+                    "change": str(entry.get("change") or "Medication change"),
+                    "reason": str(entry.get("reason") or ""),
+                    "path": _rel(vault, path),
+                }
+            )
+    med_changes.sort(key=lambda c: c["date"])
+
+    # --- Related research (linked from symptoms or captured since visit) --
+    research_index: dict[str, dict[str, Any]] = {}
+    research_all: list[dict[str, Any]] = []
+    for path, meta, _body in iter_notes(vault, RESEARCH_DIR):
+        item = {
+            "id": str(meta.get("id") or path.stem),
+            "title": str(meta.get("title") or path.stem),
+            "url": str(meta.get("url") or ""),
+            "summary": str(meta.get("summary") or ""),
+            "date": parse_datetime(meta.get("date")),
+            "path": _rel(vault, path),
+        }
+        research_index[path.stem.lower()] = item
+        research_index[slugify(path.stem)] = item
+        research_index[slugify(item["title"])] = item
+        research_index[item["id"].lower()] = item
+        research_all.append(item)
+
+    relevant_research: dict[str, dict[str, Any]] = {}
+    for sym in symptoms:
+        for raw in sym["related_research"]:
+            key = Path(str(raw).strip().strip("[]").split("|", 1)[0]).stem
+            item = research_index.get(key.lower()) or research_index.get(slugify(key))
+            if item is not None:
+                relevant_research.setdefault(item["path"], {**item, "linked_from": []})
+                relevant_research[item["path"]]["linked_from"].append(sym["id"])
+    for item in research_all:
+        if item["date"] is not None and (last_visit is None or item["date"] > last_visit):
+            relevant_research.setdefault(item["path"], {**item, "linked_from": []})
+    research_out = sorted(
+        ({**r, "date": r["date"].isoformat() if r["date"] else None} for r in relevant_research.values()),
+        key=lambda r: r["date"] or "",
+    )
+
+    # --- Photos linked from symptoms --------------------------------------
+    media_out: list[str] = []
+    for sym in symptoms:
+        for raw in sym["related_media"]:
+            if raw not in media_out:
+                media_out.append(raw)
+
+    return {
+        "provider": {
+            "id": str(provider_meta.get("id") or ""),
+            "name": str(provider_meta.get("name") or ""),
+            "specialty": str(provider_meta.get("specialty") or ""),
+            "last_visit": _iso(provider_meta.get("last_visit")),
+            "next_visit": _iso(provider_meta.get("next_visit")),
+            "focus_areas": provider_meta.get("focus_areas") or [],
+        },
+        "generated": now().isoformat(),
+        "since": since_iso,
+        "symptoms": [
+            {
+                **s,
+                "date": s["date"].isoformat(),
+            }
+            for s in symptoms
+        ],
+        "severity_trend": _severity_trend(symptoms),
+        "medication_changes": med_changes,
+        "medications": meds,
+        "research": research_out,
+        "media": media_out,
+    }
+
+
+def _term_text(terms: Any) -> str:
+    if not isinstance(terms, list):
+        return ""
+    out = []
+    for t in terms:
+        if isinstance(t, dict) and t.get("term"):
+            out.append(f"{t['term']} ({t.get('code_hint') or 'no code hint'})")
+    return "; ".join(out)
+
+
+def _fallback_questions(data: dict[str, Any]) -> list[str]:
+    qs: list[str] = []
+    trend = data.get("severity_trend") or {}
+    symptoms = data.get("symptoms") or []
+    if symptoms:
+        qs.append(
+            f"I tracked {len(symptoms)} symptom note(s) since my last visit; could we review whether the pattern is "
+            "expected or if anything about my current plan should change?"
+        )
+    if trend.get("direction") in {"worsening", "improving"} and trend.get("count", 0) >= 2:
+        qs.append(
+            f"My self-rated severity has been {trend['direction']} (from {trend.get('first')}/10 to "
+            f"{trend.get('last')}/10); does that match what you would expect?"
+        )
+    if data.get("medication_changes"):
+        first = data["medication_changes"][0]
+        qs.append(
+            f"Could any of my symptoms be related to the medication change on {first['date']} "
+            f"({first['medication']}: {first['change']})?"
+        )
+    terms: list[str] = []
+    for sym in symptoms:
+        tt = _term_text(sym.get("clinical_terms"))
+        if tt:
+            terms.append(tt)
+    if terms:
+        qs.append(
+            "Are the descriptive terms I used accurate ways to describe what I'm experiencing, and should I be tracking "
+            "anything more specifically (timing, triggers, duration)?"
+        )
+    if data.get("research"):
+        qs.append(
+            "I saved some research related to my symptoms — is it worth discussing any of it, or is there a better "
+            "source you recommend?"
+        )
+    return qs[:5]
+
+
+def _fallback_patterns(data: dict[str, Any]) -> list[str]:
+    symptoms = data.get("symptoms") or []
+    counts: dict[str, int] = {}
+    for sym in symptoms:
+        for system in sym.get("body_systems") or []:
+            counts[str(system)] = counts.get(str(system), 0) + 1
+    patterns = []
+    if counts:
+        top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+        patterns.append(
+            "Most frequently reported body systems since last visit: "
+            + ", ".join(f"{name} ({n}x)" for name, n in top)
+            + "."
+        )
+    # Temporal pattern: symptoms clustered within 72h of a medication change date
+    change_dates = []
+    for c in data.get("medication_changes") or []:
+        parsed = parse_datetime(c.get("date"))
+        if parsed:
+            change_dates.append(parsed)
+    near = 0
+    for sym in symptoms:
+        when = parse_datetime(sym.get("date"))
+        if when and any(abs(when - cd) <= dt.timedelta(hours=72) for cd in change_dates):
+            near += 1
+    if near:
+        patterns.append(
+            f"{near} of {len(symptoms)} symptom note(s) were logged within 72 hours of a medication change; "
+            "the timing is noted for discussion (not a diagnosis)."
+        )
+    return patterns[:3]
+
+
+def _llm_narrative(data: dict[str, Any], llm: Any | None) -> dict[str, Any]:
+    empty = {"overview": "", "questions": [], "patterns": []}
+    if llm is None:
+        return empty
+    try:
+        if hasattr(llm, "available") and not llm.available():
+            return empty
+        slim = {
+            "provider": data["provider"],
+            "since": data["since"],
+            "symptoms": [
+                {
+                    "date": s["date"],
+                    "severity": s["severity"],
+                    "raw_description": s["raw_description"],
+                    "clinical_terms": s["clinical_terms"],
+                    "body_systems": s["body_systems"],
+                }
+                for s in data["symptoms"][-40:]
+            ],
+            "severity_trend": data["severity_trend"],
+            "medication_changes": data["medication_changes"],
+            "research": [
+                {"title": r["title"], "url": r["url"]} for r in data["research"][:15]
+            ],
+        }
+        prompt = load_prompt("report").format(data=json.dumps(slim, default=str, indent=1))
+        parsed = llm.chat_json(prompt, system="You output only valid JSON. You never diagnose.")
+        overview = str(parsed.get("overview") or "").strip()
+        questions = [str(q).strip() for q in (parsed.get("questions") or []) if str(q).strip()][:5]
+        patterns = [str(p).strip() for p in (parsed.get("patterns") or []) if str(p).strip()][:3]
+        return {"overview": overview, "questions": questions, "patterns": patterns}
+    except (LLMUnavailable, ValueError, KeyError, TypeError, AttributeError):
+        return empty
+    except Exception:
+        return empty
+
+
+def _cell(text: Any) -> str:
+    return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def build_markdown(data: dict[str, Any], llm: Any | None = None) -> str:
+    provider = data["provider"]
+    symptoms = data["symptoms"]
+    trend = data["severity_trend"]
+    narrative = _llm_narrative(data, llm)
+
+    overview = narrative["overview"]
+    if not overview:
+        overview = (
+            f"{len(symptoms)} patient-reported symptom note(s) were logged since "
+            f"{data['since'] or 'the beginning of the record'}. "
+        )
+        if trend["count"]:
+            overview += (
+                f"Self-rated severity: first {trend['first']}/10, latest {trend['last']}/10, "
+                f"highest {trend['max']}/10 ({trend['direction']}). "
+            )
+        overview += f"{len(data['medication_changes'])} medication change(s) were logged in the same period."
+
+    questions = narrative["questions"] or _fallback_questions(data)
+    patterns = narrative["patterns"] or _fallback_patterns(data)
+
+    lines: list[str] = []
+    lines.append(f"# {TITLE}")
+    lines.append("")
+    lines.append(f"> **{DISCLAIMER}**")
+    lines.append("")
+    lines.append(f"- **Provider:** {provider['name']}" + (f" — {provider['specialty']}" if provider.get("specialty") else ""))
+    lines.append(f"- **Last visit:** {provider.get('last_visit') or 'not recorded'}")
+    lines.append(f"- **Next visit:** {provider.get('next_visit') or 'not recorded'}")
+    lines.append(f"- **Report generated:** {data['generated']}")
+    lines.append("")
+    lines.append("## At a glance")
+    lines.append("")
+    lines.append(overview)
+    lines.append("")
+    if patterns:
+        lines.append("### Objective patterns noted in the log")
+        lines.append("")
+        for p in patterns:
+            lines.append(f"- {p}")
+        lines.append("")
+    lines.append("## New or updated symptoms since last visit")
+    lines.append("")
+    if symptoms:
+        lines.append("| Date | Severity | Patient-reported description | Clinical terminology reference |")
+        lines.append("| --- | --- | --- | --- |")
+        for s in symptoms:
+            lines.append(
+                f"| {_cell(s['date'])} | {_cell(str(s['severity']) + '/10' if s.get('severity') is not None else '—')} "
+                f"| {_cell(s['raw_description'])} | {_cell(_term_text(s.get('clinical_terms')) or '—')} |"
+            )
+        lines.append("")
+        lines.append("### Severity trend")
+        lines.append("")
+        if trend["count"]:
+            lines.append(
+                f"Self-rated severity across {trend['count']} rated note(s): first **{trend['first']}/10**, "
+                f"latest **{trend['last']}/10**, highest **{trend['max']}/10**, average **{trend['avg']}/10** "
+                f"(direction: **{trend['direction']}**)."
+            )
+        else:
+            lines.append("No numeric severity ratings were logged in this period.")
+        lines.append("")
+    else:
+        lines.append("No new symptom notes were logged since the last visit.")
+        lines.append("")
+    lines.append("## Medication changes since last visit")
+    lines.append("")
+    if data["medication_changes"]:
+        for c in data["medication_changes"]:
+            line = f"- **{c['date']}** — {c['medication']}: {c['change']}"
+            if c.get("reason"):
+                line += f" (reason noted: {c['reason']})"
+            lines.append(line)
+        lines.append("")
+    else:
+        lines.append("No medication changes were logged since the last visit.")
+        lines.append("")
+    lines.append("## Photos linked to symptoms")
+    lines.append("")
+    if data["media"]:
+        for m in data["media"]:
+            lines.append(f"- {m}")
+        lines.append("")
+    else:
+        lines.append("No symptom photos were linked in this period.")
+        lines.append("")
+    lines.append("## Saved research related to these symptoms")
+    lines.append("")
+    if data["research"]:
+        for r in data["research"]:
+            lines.append(f"- **{r['title']}** — {r['url'] or 'no URL'} (saved {r.get('date') or 'date unknown'})")
+            if r.get("summary"):
+                lines.append(f"  - {r['summary']}")
+        lines.append("")
+    else:
+        lines.append("No research notes were linked to these symptoms.")
+        lines.append("")
+    lines.append("## Questions to consider asking")
+    lines.append("")
+    for i, q in enumerate(questions, 1):
+        lines.append(f"{i}. {q}")
+    lines.append("")
+    lines.append("## Advocacy & charting script")
+    lines.append("")
+    first_term = ""
+    if symptoms:
+        tt = _term_text(symptoms[-1].get("clinical_terms"))
+        first_term = tt.split(" (")[0] if tt else ""
+    script = (
+        f"\"I keep a detailed symptom log that I brought to review with you. Since {data['since'] or 'my last visit'}, "
+        f"I've logged {len(symptoms)} symptom note(s)"
+    )
+    if first_term:
+        script += f", including what I've described as {first_term}"
+    script += (
+        ". I've written down a short summary of severity, medication changes, and photos so I don't have to rely on "
+        "memory. I'd like your input on what might be going on and what to track next.\""
+    )
+    lines.append(script)
+    lines.append("")
+    lines.append(f"*{DISCLAIMER}*")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _inline(text: str) -> str:
+    escaped = html_lib.escape(text)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
+    escaped = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"<em>\1</em>", escaped)
+    return escaped
+
+
+def markdown_to_html(markdown_text: str) -> str:
+    lines = markdown_text.splitlines()
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("|"):
+            block: list[str] = []
+            while i < len(lines) and lines[i].startswith("|"):
+                block.append(lines[i])
+                i += 1
+
+            def cells(row: str) -> list[str]:
+                return [c.strip() for c in row.strip().strip("|").split("|")]
+
+            if len(block) >= 2 and re.match(r"^\|?[\s:|-]+\|?$", block[1]):
+                header, body = cells(block[0]), block[2:]
+            else:
+                header, body = [], block
+            table = ["<table>"]
+            if header:
+                table.append("<thead><tr>" + "".join(f"<th>{_inline(c)}</th>" for c in header) + "</tr></thead>")
+            table.append("<tbody>")
+            for row in body:
+                table.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in cells(row)) + "</tr>")
+            table.append("</tbody></table>")
+            out.append("".join(table))
+            continue
+        if line.startswith("### "):
+            out.append(f"<h3>{_inline(line[4:])}</h3>")
+            i += 1
+            continue
+        if line.startswith("## "):
+            out.append(f"<h2>{_inline(line[3:])}</h2>")
+            i += 1
+            continue
+        if line.startswith("# "):
+            out.append(f"<h1>{_inline(line[2:])}</h1>")
+            i += 1
+            continue
+        if line.startswith("> "):
+            out.append(f"<blockquote>{_inline(line[2:])}</blockquote>")
+            i += 1
+            continue
+        bullet = re.match(r"^\s*[-*] (.*)$", line)
+        if bullet:
+            items: list[str] = []
+            while i < len(lines):
+                m = re.match(r"^\s*[-*] (.*)$", lines[i])
+                if not m:
+                    break
+                items.append(f"<li>{_inline(m.group(1))}</li>")
+                i += 1
+            out.append("<ul>" + "".join(items) + "</ul>")
+            continue
+        if not line.strip():
+            i += 1
+            continue
+        para: list[str] = []
+        while i < len(lines) and lines[i].strip() and not re.match(r"^(#|\||>|\s*[-*] )", lines[i]):
+            para.append(lines[i].strip())
+            i += 1
+        out.append(f"<p>{_inline(' '.join(para))}</p>")
+    return "\n".join(out)
+
+
+_PDF_CSS = """
+@page { size: letter; margin: 0.7in; }
+body { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; color: #111; font-size: 11.5pt; line-height: 1.45; }
+h1 { font-size: 19pt; margin: 0 0 10px; line-height: 1.2; }
+h2 { font-size: 14pt; margin: 20px 0 6px; border-bottom: 1.5px solid #222; padding-bottom: 3px; }
+h3 { font-size: 12pt; margin: 14px 0 4px; }
+blockquote { margin: 8px 0; padding: 8px 12px; border-left: 4px solid #333; background: #f2f2f2; font-weight: 600; }
+table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 10.5pt; }
+th, td { border: 1px solid #555; padding: 5px 7px; text-align: left; vertical-align: top; }
+th { background: #e8e8e8; }
+li { margin-bottom: 3px; }
+"""
+
+
+def _write_pdf(markdown_text: str, pdf_path: Path, title: str) -> tuple[Path | None, str | None]:
+    try:
+        from weasyprint import HTML  # lazy import
+    except Exception:
+        return None, "WeasyPrint not installed; PDF skipped (Markdown is offline-ready)."
+    body = markdown_to_html(markdown_text)
+    doc = (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        f"<title>{html_lib.escape(title)}</title><style>{_PDF_CSS}</style></head>"
+        f"<body>{body}</body></html>"
+    )
+    try:
+        HTML(string=doc).write_pdf(str(pdf_path))
+        return pdf_path, None
+    except Exception as exc:
+        return None, f"PDF generation failed: {exc}"
+
+
+def generate_report(settings: Settings, provider_id: str, *, llm: Any | None = None) -> dict[str, Any]:
+    vault = settings.vault
+    found = find_provider(vault, provider_id)
+    if found is None:
+        raise LookupError(f"Provider not found: {provider_id}")
+    path, meta = found
+    provider_name = str(meta.get("name") or path.stem)
+
+    data = gather_report_data(settings, {**meta, "id": str(meta.get("id") or path.stem)})
+    markdown_text = build_markdown(data, llm=llm)
+
+    reports_dir = vault / REPORTS_DIR
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    slug = slugify(provider_name)[:48]
+    md_path = unique_path(reports_dir / f"{now():%Y-%m-%d}-{slug}-update.md")
+    frontmatter = {
+        "type": "report",
+        "title": TITLE,
+        "provider": provider_name,
+        "provider_id": str(meta.get("id") or path.stem),
+        "generated": now(),
+        "last_visit": _iso(meta.get("last_visit")),
+        "symptom_count": len(data["symptoms"]),
+        "severity_trend": data["severity_trend"]["direction"],
+        "disclaimer": DISCLAIMER,
+        "status": "ready",
+    }
+    write_note(md_path, frontmatter, markdown_text)
+
+    pdf_path, warning = _write_pdf(markdown_text, md_path.with_suffix(".pdf"), TITLE)
+
+    return {
+        "provider": {"id": frontmatter["provider_id"], "name": provider_name},
+        "markdown_path": _rel(vault, md_path),
+        "pdf_path": _rel(vault, pdf_path) if pdf_path else None,
+        "warning": warning,
+        "symptom_count": len(data["symptoms"]),
+        "generated": frontmatter["generated"].isoformat(),
+        "title": TITLE,
+        "disclaimer": DISCLAIMER,
+    }
+
+
+def list_reports(vault: Path) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for path, meta, _body in iter_notes(vault, REPORTS_DIR):
+        if meta.get("type") not in (None, "report"):
+            continue
+        out.append(
+            {
+                "markdown_path": _rel(vault, path),
+                "pdf_path": _rel(vault, path.with_suffix(".pdf")) if path.with_suffix(".pdf").exists() else None,
+                "provider": str(meta.get("provider") or ""),
+                "provider_id": str(meta.get("provider_id") or ""),
+                "generated": _iso(meta.get("generated")),
+                "symptom_count": meta.get("symptom_count"),
+                "title": str(meta.get("title") or TITLE),
+                "disclaimer": str(meta.get("disclaimer") or DISCLAIMER),
+            }
+        )
+    out.sort(key=lambda r: r.get("generated") or "", reverse=True)
+    return out

@@ -1,0 +1,28 @@
+# Local env / secrets
+.env
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Next.js
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+
+# Local runtime data (vectors, graph db, processed inbox)
+_data/
+backend/_data/
+HealthVault/00_Inbox/_processed/
+.DS_Store
+
+# Generated reports (optional: keep if you want reports versioned)
+# HealthVault/06_Reports/*.pdf

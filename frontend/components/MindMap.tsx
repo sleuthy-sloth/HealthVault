@@ -1,0 +1,282 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import ReactFlow, {
+  Background,
+  Controls,
+  Handle,
+  MarkerType,
+  Position,
+  useEdgesState,
+  useNodesState,
+} from "@xyflow/react";
+import type { Edge, Node, NodeProps, NodeTypes } from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { apiGet, apiPost, errorMessage } from "@/lib/api";
+import type { GraphEdge, GraphNode, GraphResponse } from "@/lib/types";
+import NodeDrawer from "./NodeDrawer";
+
+type HealthNodeData = { node: GraphNode };
+type HealthNodeType = Node<HealthNodeData, "health">;
+
+const TYPE_ORDER = ["symptom", "medication", "provider", "research", "media"];
+
+const COLORS: Record<string, { bg: string; border: string; text: string }> = {
+  symptom: { bg: "#fef2f2", border: "#ef4444", text: "#7f1d1d" },
+  medication: { bg: "#eff6ff", border: "#3b82f6", text: "#1e3a8a" },
+  research: { bg: "#f5f3ff", border: "#8b5cf6", text: "#4c1d95" },
+  media: { bg: "#fffbeb", border: "#f59e0b", text: "#78350f" },
+  provider: { bg: "#ecfdf5", border: "#10b981", text: "#064e3b" },
+};
+const FALLBACK = { bg: "#f1f5f9", border: "#64748b", text: "#0f172a" };
+
+function colorOf(type: string) {
+  return COLORS[type] ?? FALLBACK;
+}
+
+function edgeColor(type: string): string {
+  switch (type) {
+    case "temporal":
+      return "#f97316";
+    case "semantic":
+      return "#8b5cf6";
+    case "media":
+      return "#f59e0b";
+    default:
+      return "#64748b";
+  }
+}
+
+function HealthNode({ data }: NodeProps<HealthNodeType>) {
+  const g = data.node;
+  const c = colorOf(g.type);
+  return (
+    <div
+      className="rounded-xl border-2 px-3 py-2 shadow-sm"
+      style={{ background: c.bg, borderColor: c.border, color: c.text, minWidth: 150, maxWidth: 230 }}
+    >
+      <Handle type="target" position={Position.Top} style={{ width: 6, height: 6, background: c.border, border: "none" }} />
+      <div className="text-[10px] font-bold uppercase tracking-wider opacity-70">{g.type}</div>
+      <div className="mt-0.5 break-words text-sm font-semibold leading-snug">{g.label}</div>
+      <Handle type="source" position={Position.Bottom} style={{ width: 6, height: 6, background: c.border, border: "none" }} />
+    </div>
+  );
+}
+
+const nodeTypes = { health: HealthNode } as unknown as NodeTypes;
+
+function clusterGraph(graph: GraphResponse): { nodes: HealthNodeType[]; edges: Edge[] } {
+  const groups = new Map<string, GraphNode[]>();
+  for (const n of graph.nodes) {
+    const list = groups.get(n.type) ?? [];
+    list.push(n);
+    groups.set(n.type, list);
+  }
+  const types = Array.from(groups.keys()).sort((a, b) => {
+    const ia = TYPE_ORDER.indexOf(a);
+    const ib = TYPE_ORDER.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+  });
+
+  const nodes: HealthNodeType[] = [];
+  const clusterRadius = types.length > 1 ? 560 : 0;
+
+  types.forEach((type, ci) => {
+    const list = groups.get(type) ?? [];
+    const angle = types.length > 1 ? -Math.PI / 2 + (2 * Math.PI * ci) / types.length : 0;
+    const cx = Math.cos(angle) * clusterRadius;
+    const cy = Math.sin(angle) * clusterRadius;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(list.length)));
+    const rows = Math.max(1, Math.ceil(list.length / cols));
+    const sx = 230;
+    const sy = 110;
+
+    list.forEach((n, i) => {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      const rowCount = r === rows - 1 ? list.length - r * cols : cols;
+      const x = cx + (c - (rowCount - 1) / 2) * sx;
+      const y = cy + (r - (rows - 1) / 2) * sy;
+      nodes.push({ id: n.id, type: "health", position: { x, y }, data: { node: n } });
+    });
+  });
+
+  const ids = new Set(graph.nodes.map((n) => n.id));
+  const edges: Edge[] = graph.edges
+    .filter((e) => ids.has(e.source) && ids.has(e.target))
+    .map((e: GraphEdge, i: number): Edge => {
+      const stroke = edgeColor(e.type);
+      const label = e.label && e.label.length > 46 ? `${e.label.slice(0, 44)}…` : e.label;
+      return {
+        id: `e-${i}-${e.source}-${e.target}-${e.type}`,
+        source: e.source,
+        target: e.target,
+        label: label || undefined,
+        animated: e.type === "semantic",
+        style: {
+          stroke,
+          strokeWidth: 1.8,
+          strokeDasharray: e.type === "semantic" ? "6 4" : e.type === "temporal" ? "2 3" : undefined,
+        },
+        labelStyle: { fontSize: 9, fill: "#334155" },
+        labelBgStyle: { fill: "#ffffff", fillOpacity: 0.85 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },
+      };
+    });
+
+  return { nodes, edges };
+}
+
+export default function MindMap() {
+  const [graph, setGraph] = useState<GraphResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [rebuilding, setRebuilding] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [nodes, setNodes, onNodesChange] = useNodesState<HealthNodeType>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiGet<GraphResponse>("/api/graph");
+      setGraph(data);
+      const layout = clusterGraph(data);
+      setNodes(layout.nodes);
+      setEdges(layout.edges);
+    } catch (err) {
+      setError(errorMessage(err));
+      setGraph(null);
+      setNodes([]);
+      setEdges([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [setNodes, setEdges]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const rebuild = useCallback(async () => {
+    setRebuilding(true);
+    setError(null);
+    try {
+      await apiPost<{ status: string }>("/api/graph/rebuild", {});
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRebuilding(false);
+    }
+  }, [load]);
+
+  const onNodeClick = useCallback((_event: unknown, node: Node) => {
+    setSelectedId(node.id);
+  }, []);
+
+  const counts = graph?.counts;
+  const isEmpty = !loading && !error && nodes.length === 0;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void rebuild()}
+          disabled={rebuilding || loading}
+          className="min-h-11 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+        >
+          {rebuilding ? "Rebuilding index…" : "Rebuild graph"}
+        </button>
+        <button
+          type="button"
+          onClick={() => void load()}
+          disabled={loading || rebuilding}
+          className="min-h-11 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+        >
+          Refresh
+        </button>
+        {counts ? (
+          <span className="text-xs text-slate-600">
+            {counts.nodes} nodes · {counts.edges} links
+            {counts.by_edge_type.temporal ? ` · ${counts.by_edge_type.temporal} timing links` : ""}
+            {counts.by_edge_type.semantic ? ` · ${counts.by_edge_type.semantic} similarity links` : ""}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+        {Object.entries({
+          symptom: "Symptoms",
+          medication: "Medications",
+          research: "Research",
+          media: "Photos",
+          provider: "Providers",
+        }).map(([type, label]) => (
+          <span key={type} className="inline-flex items-center gap-1.5">
+            <span
+              className="inline-block h-3 w-3 rounded-full border-2"
+              style={{ background: colorOf(type).bg, borderColor: colorOf(type).border }}
+            />
+            {label}
+          </span>
+        ))}
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-0.5 w-5 bg-orange-500" /> within 72h of med change
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-0.5 w-5 border-t-2 border-dashed border-violet-500" /> similarity
+        </span>
+      </div>
+
+      {error ? (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+          {error}
+        </div>
+      ) : null}
+
+      <div className="relative h-[72vh] min-h-[420px] w-full overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onNodeClick={onNodeClick}
+          nodeTypes={nodeTypes}
+          fitView
+          fitViewOptions={{ padding: 0.2 }}
+          minZoom={0.08}
+          maxZoom={2}
+          nodesConnectable={false}
+          proOptions={{ hideAttribution: true }}
+          className="h-full w-full"
+        >
+          <Background gap={24} color="#e2e8f0" />
+          <Controls showInteractive={false} />
+        </ReactFlow>
+
+        {loading ? (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/70 text-sm font-medium text-slate-600">
+            Loading graph…
+          </div>
+        ) : null}
+
+        {isEmpty ? (
+          <div className="absolute inset-0 flex items-center justify-center p-6">
+            <div className="max-w-md rounded-2xl border border-slate-200 bg-white/95 p-5 text-center shadow-sm">
+              <p className="text-base font-semibold">Nothing indexed yet</p>
+              <p className="mt-1 text-sm text-slate-600">
+                Log a symptom in Quick Log, save research, or drop a note into{" "}
+                <code>HealthVault/00_Inbox/</code> — then tap <strong>Rebuild graph</strong>.
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <NodeDrawer nodeId={selectedId} onClose={() => setSelectedId(null)} onSelect={setSelectedId} />
+    </div>
+  );
+}

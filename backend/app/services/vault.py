@@ -1,0 +1,224 @@
+"""Obsidian vault I/O: Markdown + YAML frontmatter, slugs, ids, note helpers."""
+from __future__ import annotations
+
+import datetime as dt
+import re
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+
+import frontmatter
+
+from ..config import Settings
+
+SYMPTOMS_DIR = "01_Symptoms"
+MEDS_DIR = "02_Medications"
+MEDIA_DIR = "03_Media"
+RESEARCH_DIR = "04_Research"
+PROVIDERS_DIR = "05_Providers"
+REPORTS_DIR = "06_Reports"
+INBOX_DIR = "00_Inbox"
+SYSTEM_DIR = "_system"
+
+VAULT_SUBDIRS = [
+    INBOX_DIR,
+    SYMPTOMS_DIR,
+    MEDS_DIR,
+    MEDIA_DIR,
+    RESEARCH_DIR,
+    PROVIDERS_DIR,
+    REPORTS_DIR,
+    SYSTEM_DIR,
+    f"{INBOX_DIR}/_processed",
+]
+
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def slugify(text: str, max_len: int = 48) -> str:
+    slug = _SLUG_RE.sub("-", (text or "").lower()).strip("-")
+    if not slug:
+        slug = "note"
+    return slug[:max_len].rstrip("-") or "note"
+
+
+def now() -> dt.datetime:
+    return dt.datetime.now().replace(microsecond=0)
+
+
+def iso(value: Any) -> str:
+    if isinstance(value, (dt.datetime, dt.date)):
+        return value.isoformat()
+    return str(value)
+
+
+def parse_datetime(value: Any) -> dt.datetime | None:
+    """Parse YAML date/datetime values and ISO strings to naive local datetimes."""
+    if isinstance(value, dt.datetime):
+        return value.replace(tzinfo=None) if value.tzinfo else value
+    if isinstance(value, dt.date):
+        return dt.datetime(value.year, value.month, value.day)
+    if isinstance(value, str) and value.strip():
+        s = value.strip().replace("Z", "+00:00")
+        try:
+            parsed = dt.datetime.fromisoformat(s)
+        except ValueError:
+            try:
+                parsed = dt.datetime.combine(dt.date.fromisoformat(s[:10]), dt.time())
+            except ValueError:
+                return None
+        if parsed.tzinfo:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed
+    return None
+
+
+def new_id(prefix: str) -> str:
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    return f"{prefix}_{stamp}_{uuid.uuid4().hex[:4]}"
+
+
+def ensure_vault(vault: Path) -> Path:
+    for sub in VAULT_SUBDIRS:
+        (vault / sub).mkdir(parents=True, exist_ok=True)
+    return vault
+
+
+def media_month_dir(vault: Path, when: dt.datetime | None = None) -> Path:
+    when = when or now()
+    d = vault / MEDIA_DIR / when.strftime("%Y-%m")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def unique_path(path: Path) -> Path:
+    if not path.exists():
+        return path
+    i = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}-{i}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        i += 1
+
+
+def read_note(path: Path) -> tuple[dict, str]:
+    post = frontmatter.load(str(path))
+    return dict(post.metadata), post.content
+
+
+def write_note(path: Path, metadata: dict[str, Any], body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    clean = {k: v for k, v in metadata.items() if v is not None}
+    post = frontmatter.Post(body, **clean)
+    path.write_text(frontmatter.dumps(post, sort_keys=False) + "\n", encoding="utf-8")
+    return path
+
+
+def update_note(path: Path, updates: dict[str, Any], body: str | None = None) -> dict:
+    meta, existing_body = read_note(path)
+    meta.update(updates)
+    write_note(path, meta, existing_body if body is None else body)
+    return meta
+
+
+def iter_notes(vault: Path, subdir: str) -> Iterator[tuple[Path, dict, str]]:
+    root = vault / subdir
+    if not root.exists():
+        return
+    for path in sorted(root.rglob("*.md")):
+        if path.name.startswith("_"):
+            continue
+        try:
+            meta, body = read_note(path)
+        except Exception:
+            continue
+        yield path, meta, body
+
+
+def wikilink(path_or_name: str) -> str:
+    return f"[[{path_or_name}]]"
+
+
+def write_symptom(
+    vault: Path,
+    raw_text: str,
+    clinical: dict,
+    *,
+    severity: int | None = None,
+    related_meds: list[str] | None = None,
+    related_media: list[str] | None = None,
+    related_research: list[str] | None = None,
+    when: dt.datetime | None = None,
+    body: str = "",
+    source: str | None = None,
+) -> tuple[Path, dict]:
+    ensure_vault(vault)
+    when = when or now()
+    summary = clinical.get("summary") or raw_text
+    slug = slugify(summary)[:40]
+    filename = f"{when.strftime('%Y-%m-%d-%H%M')}-{slug}.md"
+    path = unique_path(vault / SYMPTOMS_DIR / filename)
+
+    meta: dict[str, Any] = {
+        "id": new_id("sym"),
+        "type": "symptom",
+        "date": when,
+        "severity": severity if severity is not None else clinical.get("severity"),
+        "body_systems": clinical.get("body_systems") or [],
+        "raw_description": raw_text,
+        "clinical_terms": clinical.get("clinical_terms") or [],
+        "related_meds": related_meds or [],
+        "related_media": related_media or [],
+        "related_research": related_research or [],
+        "status": "processed",
+    }
+    if source:
+        meta["source"] = source
+    body_md = body.strip() or (
+        f"## Raw description\n\n{raw_text}\n\n"
+        "> Patient-reported symptom summary & clinical terminology reference — not a diagnosis.\n"
+    )
+    write_note(path, meta, body_md)
+    return path, meta
+
+
+def write_research_note(
+    vault: Path,
+    url: str,
+    *,
+    title: str | None = None,
+    source: str = "manual",
+    summary: str | None = None,
+) -> tuple[Path, dict, bool]:
+    ensure_vault(vault)
+    url = (url or "").strip()
+    if not url:
+        raise ValueError("url is required")
+    # Skip duplicates by frontmatter url.
+    for existing_path, meta, _ in iter_notes(vault, RESEARCH_DIR):
+        if str(meta.get("url", "")).strip() == url:
+            return existing_path, meta, False
+
+    title = (title or url).strip()
+    slug = slugify(title)[:60]
+    path = unique_path(vault / RESEARCH_DIR / f"{slug}.md")
+    meta = {
+        "id": new_id("res"),
+        "type": "research",
+        "url": url,
+        "title": title,
+        "date": now(),
+        "source": source,
+        "status": "captured",
+        "summary": summary or "",
+    }
+    body = (
+        f"# {title}\n\n"
+        f"<{url}>\n\n"
+        "## Why this was saved\n\n"
+        "_(Auto-captured. Relevance explanations are generated on the mind map when this "
+        "note is linked to a symptom.)_\n"
+    )
+    write_note(path, meta, body)
+    return path, meta, True
