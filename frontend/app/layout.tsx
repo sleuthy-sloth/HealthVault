@@ -22,7 +22,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/" className="mr-2 text-base font-bold tracking-tight">
               HealthVault
             </Link>
-            <nav className="flex flex-1 flex-wrap items-center gap-1 text-sm font-medium">
+            <nav aria-label="Primary" className="flex flex-1 flex-wrap items-center gap-1 text-sm font-medium">
               <Link
                 href="/"
                 className="rounded-lg px-3 py-2 text-slate-700 hover:bg-slate-100"

@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
 
 from ..config import Settings, get_settings
@@ -21,7 +22,7 @@ def providers_route(settings: Settings = Depends(get_settings)) -> dict:
 
 
 @router.post("/reports/generate/{provider_id}")
-def generate_report_route(provider_id: str, settings: Settings = Depends(get_settings)) -> dict:
+def generate_report_route(provider_id: str = PathParam(..., max_length=200), settings: Settings = Depends(get_settings)) -> dict:
     if rg.find_provider(settings.vault, provider_id) is None:
         raise HTTPException(status_code=404, detail=f"Provider not found: {provider_id}")
     try:
@@ -55,7 +56,7 @@ def _report_path(settings: Settings, raw: str) -> Path:
 
 @router.get("/reports/content")
 def report_content_route(
-    path: str = Query(..., description="Vault-relative path inside 06_Reports/"),
+    path: str = Query(..., max_length=1024, description="Vault-relative path inside 06_Reports/"),
     settings: Settings = Depends(get_settings),
 ) -> dict:
     target = _report_path(settings, path)
@@ -75,7 +76,7 @@ def report_content_route(
 
 @router.get("/reports/pdf")
 def report_pdf_route(
-    path: str = Query(..., description="Vault-relative path inside 06_Reports/"),
+    path: str = Query(..., max_length=1024, description="Vault-relative path inside 06_Reports/"),
     settings: Settings = Depends(get_settings),
 ) -> FileResponse:
     target = _report_path(settings, path)

@@ -15,6 +15,7 @@ from .api import graph as graph_api
 from .api import health as health_api
 from .api import ingest as ingest_api
 from .api import media as media_api
+from .api import notes as notes_api
 from .api import reports as reports_api
 from .api.auth import TokenAuthMiddleware
 from .config import get_settings
@@ -100,7 +101,7 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origin_list,
         allow_origin_regex=_CORS_ORIGIN_REGEX,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-HealthVault-Token"],
     )
     app.include_router(health_api.router, prefix="/api")
@@ -109,6 +110,7 @@ def create_app() -> FastAPI:
     app.include_router(reports_api.router, prefix="/api")
     app.include_router(media_api.router, prefix="/api")
     app.include_router(calendar_api.router, prefix="/api")
+    app.include_router(notes_api.router, prefix="/api")
 
     @app.get("/")
     def root() -> dict:

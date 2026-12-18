@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import CorrectionEditor from "@/components/CorrectionEditor";
+import VoiceRecorder from "@/components/VoiceRecorder";
 import { apiPost, apiUpload, errorMessage } from "@/lib/api";
 import type { IngestResult } from "@/lib/types";
 
@@ -20,7 +22,7 @@ function isResearch(r: AnyResult): r is ResearchResult {
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: "text", label: "Type it", hint: "Write it however it comes out — no forms, no checkboxes." },
-  { id: "voice", label: "Voice memo", hint: "Record or pick an audio memo; it is transcribed locally on the Hub." },
+  { id: "voice", label: "Voice memo", hint: "Record here or pick an audio memo; it is transcribed locally on the Hub." },
   { id: "photo", label: "Photo", hint: "Attach a symptom/body photo; it is described locally on the Hub." },
   { id: "research", label: "Research link", hint: "Paste one or more URLs to save into 04_Research/." },
 ];
@@ -31,6 +33,8 @@ export default function CaptureLogger() {
   const [note, setNote] = useState("");
   const [urls, setUrls] = useState("");
   const [files, setFiles] = useState<FileList | null>(null);
+  const [recording, setRecording] = useState<File | null>(null);
+  const [recorderClear, setRecorderClear] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnyResult>(null);
@@ -45,6 +49,8 @@ export default function CaptureLogger() {
     setMode(next);
     reset();
     setFiles(null);
+    setRecording(null);
+    setRecorderClear((k) => k + 1);
     setFileKey((k) => k + 1);
   };
 
@@ -58,14 +64,17 @@ export default function CaptureLogger() {
         setResult(res);
         setText("");
       } else if (mode === "voice" || mode === "photo") {
-        const file = files && files[0];
-        if (!file) throw new Error(mode === "voice" ? "Choose or record an audio file first." : "Choose a photo first.");
+        // A fresh in-browser recording wins over a picked file.
+        const file = mode === "voice" && recording ? recording : files && files[0];
+        if (!file) throw new Error(mode === "voice" ? "Record or choose an audio file first." : "Choose a photo first.");
         const form = new FormData();
         form.append("file", file);
         form.append("note", note.trim());
         const res = await apiUpload<IngestResult>(`/api/ingest/${mode}`, form);
         setResult(res);
         setFiles(null);
+        setRecording(null);
+        setRecorderClear((k) => k + 1);
         setFileKey((k) => k + 1);
         setNote("");
       } else {
@@ -92,11 +101,12 @@ export default function CaptureLogger() {
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div role="group" aria-label="How to log" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {MODES.map((m) => (
           <button
             key={m.id}
             type="button"
+            aria-pressed={mode === m.id}
             onClick={() => switchMode(m.id)}
             className={`min-h-12 rounded-xl border px-3 text-sm font-semibold ${
               mode === m.id
@@ -113,42 +123,82 @@ export default function CaptureLogger() {
         <p className="mb-3 text-sm text-slate-600">{active.hint}</p>
 
         {mode === "text" ? (
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            rows={5}
-            placeholder='e.g. "I feel weird and dizzy when I stand up, and my left hand is tingling."'
-            className="w-full rounded-xl border border-slate-300 p-3 text-base leading-relaxed outline-none focus:border-slate-900"
-          />
-        ) : null}
-
-        {mode === "voice" || mode === "photo" ? (
-          <div className="space-y-3">
-            <input
-              key={fileKey}
-              type="file"
-              accept={mode === "voice" ? "audio/*" : "image/*"}
-              capture={mode === "photo" ? "environment" : undefined}
-              onChange={(e) => setFiles(e.target.files)}
-              className="block w-full rounded-xl border border-slate-300 p-2.5 text-sm"
-            />
-            <input
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={mode === "voice" ? "Optional context (e.g. after lunch)" : "Optional context (what/where it is)"}
-              className="w-full rounded-xl border border-slate-300 p-3 text-base outline-none focus:border-slate-900"
+          <div>
+            <label htmlFor="quick-log-text" className="mb-1 block text-sm font-medium text-slate-800">
+              What&apos;s going on?
+            </label>
+            <textarea
+              id="quick-log-text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              rows={5}
+              placeholder='e.g. "I feel weird and dizzy when I stand up, and my left hand is tingling."'
+              className="w-full rounded-xl border border-slate-300 p-3 text-base leading-relaxed outline-none focus:border-slate-900"
             />
           </div>
         ) : null}
 
+        {mode === "voice" || mode === "photo" ? (
+          <div className="space-y-3">
+            {mode === "voice" ? (
+              <VoiceRecorder
+                onRecording={setRecording}
+                disabled={busy}
+                clearSignal={recorderClear}
+              />
+            ) : null}
+            <div>
+              <label htmlFor="quick-log-file" className="mb-1 block text-sm font-medium text-slate-800">
+                {mode === "voice"
+                  ? recording
+                    ? "…or pick a different audio file instead"
+                    : "…or pick an audio file"
+                  : "Photo"}
+              </label>
+              <input
+                id="quick-log-file"
+                key={fileKey}
+                type="file"
+                accept={mode === "voice" ? "audio/*" : "image/*"}
+                capture={mode === "photo" ? "environment" : undefined}
+                onChange={(e) => setFiles(e.target.files)}
+                className="block w-full rounded-xl border border-slate-300 p-2.5 text-sm"
+              />
+              {mode === "voice" && recording && !(files && files[0]) ? (
+                <p className="mt-1 text-xs text-slate-600">
+                  Your recording above will be saved — no file needed.
+                </p>
+              ) : null}
+            </div>
+            <div>
+              <label htmlFor="quick-log-note" className="mb-1 block text-sm font-medium text-slate-800">
+                Optional context
+              </label>
+              <input
+                id="quick-log-note"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder={mode === "voice" ? "e.g. after lunch" : "What/where it is"}
+                className="w-full rounded-xl border border-slate-300 p-3 text-base outline-none focus:border-slate-900"
+              />
+            </div>
+          </div>
+        ) : null}
+
         {mode === "research" ? (
-          <textarea
-            value={urls}
-            onChange={(e) => setUrls(e.target.value)}
-            rows={4}
-            placeholder={"https://example.org/study-one\nhttps://example.org/study-two"}
-            className="w-full rounded-xl border border-slate-300 p-3 font-mono text-sm outline-none focus:border-slate-900"
-          />
+          <div>
+            <label htmlFor="quick-log-urls" className="mb-1 block text-sm font-medium text-slate-800">
+              Research links, one per line
+            </label>
+            <textarea
+              id="quick-log-urls"
+              value={urls}
+              onChange={(e) => setUrls(e.target.value)}
+              rows={4}
+              placeholder={"https://example.org/study-one\nhttps://example.org/study-two"}
+              className="w-full rounded-xl border border-slate-300 p-3 font-mono text-sm outline-none focus:border-slate-900"
+            />
+          </div>
         ) : null}
 
         <button
@@ -165,14 +215,23 @@ export default function CaptureLogger() {
               ? "Save research"
               : "Save symptom note"}
         </button>
+        <div aria-live="polite">
+          {busy ? (
+            <p className="mt-2 text-sm text-slate-600">
+              {mode === "voice" ? "Transcribing and structuring your memo…" : "Saving…"}
+            </p>
+          ) : null}
+        </div>
       </div>
 
-      {error ? (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>
-      ) : null}
+      <div aria-live="polite">
+        {error ? (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>
+        ) : null}
+      </div>
 
       {isResearch(result) ? (
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
+        <div aria-live="polite" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
           <p className="font-semibold text-emerald-900">
             Saved {result.created.length} research note{result.created.length === 1 ? "" : "s"}
             {result.skipped.length ? ` · ${result.skipped.length} already saved` : ""}
@@ -192,6 +251,7 @@ export default function CaptureLogger() {
 
       {result && !isResearch(result) ? (
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
+          <div aria-live="polite">
           <p className="font-semibold text-emerald-900">Saved {result.kind} note</p>
           {result.summary ? <p className="mt-1 text-emerald-900">{result.summary}</p> : null}
           {result.transcript ? (
@@ -204,18 +264,35 @@ export default function CaptureLogger() {
               <span className="font-semibold">Visual description:</span> {result.description}
             </p>
           ) : null}
-          {typeof result.severity === "number" ? (
-            <p className="mt-1 text-emerald-900">Severity: {result.severity}/10</p>
+          {result.dropped_terms && result.dropped_terms.length > 0 ? (
+            <p className="mt-1 text-emerald-900">
+              Not in the terminology reference, so not listed: {result.dropped_terms.join(", ")}.
+            </p>
           ) : null}
-          {result.clinical_terms && result.clinical_terms.length > 0 ? (
-            <ul className="mt-2 list-disc pl-5 text-emerald-900">
-              {result.clinical_terms.map((t) => (
-                <li key={t.term}>
-                  {t.term} {t.code_hint ? <span className="text-xs">({t.code_hint})</span> : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          </div>
+          {result.id ? (
+            <CorrectionEditor
+              key={result.id}
+              noteId={result.id}
+              initialSeverity={typeof result.severity === "number" ? result.severity : null}
+              initialTerms={result.clinical_terms ?? []}
+            />
+          ) : (
+            <>
+              {typeof result.severity === "number" ? (
+                <p className="mt-1 text-emerald-900">Severity: {result.severity}/10</p>
+              ) : null}
+              {result.clinical_terms && result.clinical_terms.length > 0 ? (
+                <ul className="mt-2 list-disc pl-5 text-emerald-900">
+                  {result.clinical_terms.map((t) => (
+                    <li key={t.term}>
+                      {t.term} {t.code_hint ? <span className="text-xs">({t.code_hint})</span> : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          )}
           <p className="mt-2 text-xs text-emerald-800">
             {result.path} · {result.disclaimer ?? "Patient-reported summary reference — not a diagnosis."}
           </p>

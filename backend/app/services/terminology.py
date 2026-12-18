@@ -21,7 +21,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .llm import LLMUnavailable, OllamaClient, load_prompt
+from .llm import (
+    UNTRUSTED_DATA_INSTRUCTION,
+    LLMUnavailable,
+    OllamaClient,
+    load_prompt,
+    wrap_untrusted,
+)
 
 DISCLAIMER = (
     "Patient-Reported Symptom Summary & Clinical Terminology Reference — "
@@ -329,10 +335,15 @@ def extract_clinical_terms(
     if llm is not None:
         try:
             if not hasattr(llm, "available") or llm.available():
-                prompt = load_prompt("symptom_extract").format(raw_text=raw_text)
+                prompt = load_prompt("symptom_extract").format(
+                    raw_text=wrap_untrusted(raw_text, "patient_note")
+                )
                 data = llm.chat_json(
                     prompt,
-                    system="You output only valid JSON. You never diagnose.",
+                    system=(
+                        "You output only valid JSON. You never diagnose. "
+                        + UNTRUSTED_DATA_INSTRUCTION
+                    ),
                 )
                 if isinstance(data, dict):
                     result = _sanitize(data, raw_text, extra_terms=extra_terms)
@@ -348,3 +359,32 @@ def extract_clinical_terms(
         raw_text,
         extra_terms=extra_terms,
     )
+
+
+def filter_clinical_terms(
+    proposed: list[str],
+    *,
+    extra_terms: dict[str, str] | None = None,
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Filter user/LLM-proposed term names through the allowlist.
+
+    Returns ``(accepted, dropped)`` where accepted entries are canonical
+    ``{"term", "code_hint"}`` dicts (deduped, order preserved) and dropped
+    is the list of proposed names that are not on the allowlist.
+    """
+    allow = canonical_allowlist(extra_terms)
+    accepted: list[dict[str, str]] = []
+    dropped: list[str] = []
+    for item in proposed or []:
+        name = _one_line(str(item or ""), 80)
+        if not name:
+            continue
+        hit = allow.get(_normalize_term(name))
+        if hit is None:
+            if name not in dropped:
+                dropped.append(name)
+            continue
+        canonical, code_hint = hit
+        if all(canonical != t["term"] for t in accepted):
+            accepted.append({"term": canonical, "code_hint": code_hint})
+    return accepted, dropped

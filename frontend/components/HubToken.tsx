@@ -40,6 +40,8 @@ export default function HubToken() {
     return (
       <button
         type="button"
+        aria-expanded={false}
+        aria-label={saved ? "Hub token saved. Change Hub token" : "Set Hub token"}
         onClick={() => setOpen(true)}
         className="shrink-0 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
         title="Set the HealthVault Hub token (HEALTHVAULT_TOKEN) for this browser"
@@ -51,7 +53,11 @@ export default function HubToken() {
 
   return (
     <span className="flex shrink-0 items-center gap-1">
+      <label htmlFor="hub-token-input" className="sr-only">
+        Hub token
+      </label>
       <input
+        id="hub-token-input"
         type="password"
         value={value}
         onChange={(e) => setValue(e.target.value)}
@@ -65,6 +71,7 @@ export default function HubToken() {
       />
       <button
         type="button"
+        aria-label="Save Hub token"
         onClick={save}
         className="rounded-lg bg-slate-900 px-2 py-1 text-xs font-semibold text-white hover:bg-slate-700"
       >
@@ -73,6 +80,7 @@ export default function HubToken() {
       {saved ? (
         <button
           type="button"
+          aria-label="Clear saved Hub token"
           onClick={clear}
           className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
         >

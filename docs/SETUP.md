@@ -74,10 +74,46 @@ The Hub refuses any inference URL whose host is not localhost, loopback, RFC1918
 ```powershell
 cd frontend
 npm install
-npm run dev        # http://localhost:3000
+npm run dev        # http://localhost:3000 (laptop only)
 ```
 
-For the iPad, serve the frontend on the Hub (e.g. `tailscale serve 3000` alongside the API) and open it over the tailnet, or keep using the local dev URL on the laptop itself. Set `NEXT_PUBLIC_API_BASE` in `frontend/.env.local` to the Hub's tailnet URL if the API is not on `http://127.0.0.1:8000`. `NEXT_PUBLIC_*` values are baked into the build — never put the token there; paste it into the header token box in the UI instead (stored in that browser's localStorage).
+**`NEXT_PUBLIC_API_BASE` is build-time.** Next.js inlines `NEXT_PUBLIC_*` values into the
+JavaScript bundle when you run `npm run build` (or start `npm run dev`) — changing
+`frontend/.env.local` afterwards does nothing until you **rebuild/restart**. The default
+(`http://127.0.0.1:8000`) only works in a browser on the Hub itself; on the iPad it points at
+the iPad. For iPad use you must build with the Hub's Tailscale address, e.g.:
+
+```powershell
+cd frontend
+# frontend/.env.local — the Hub API as reached FROM THE IPAD:
+#   NEXT_PUBLIC_API_BASE=https://<your-hub>.<tailnet>.ts.net
+npm install
+npm run build
+npx next start -H 127.0.0.1 -p 3000
+```
+
+Then expose both ports over the tailnet (API on 443, UI on 8443, both proxied from loopback):
+
+```powershell
+tailscale serve --bg --https=443  http://127.0.0.1:8000
+tailscale serve --bg --https=8443 http://127.0.0.1:3000
+# iPad opens https://<your-hub>.<tailnet>.ts.net:8443
+```
+
+Notes:
+
+- The **token is still required**: paste `HEALTHVAULT_TOKEN` into the header token box in the
+  UI (stored in that browser's localStorage). Never put the token in `NEXT_PUBLIC_*` — it would
+  be baked into the bundle for anyone who can load the page.
+- If API calls fail with CORS errors from the `:8443` origin, add that exact origin to
+  `CORS_ORIGINS` in the Hub `.env` and restart the backend.
+- `npx next start -H 0.0.0.0 -p 3000` also works and is reachable at the Hub's Tailscale/LAN IP
+  directly, but it exposes the UI to the whole LAN, not just the tailnet — the API token still
+  gates data, yet loopback + `tailscale serve` above is the recommended setup. If you use
+  `-H 0.0.0.0`, `NEXT_PUBLIC_API_BASE` must still be an address the iPad can reach (the Hub's
+  Tailscale IP/serve URL, not `127.0.0.1`), and you must rebuild after changing it.
+- The web Exam Room view needs the Hub reachable; the offline guarantee is the report `.md`/`.pdf`
+  in `06_Reports/` synced to the iPad via Obsidian — generate it before you leave.
 
 ## 5. Obsidian vault
 
@@ -109,7 +145,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks on push: structure, pytest,
 
 ## 7. Guardrails
 
-- **Local inference** — all Ollama calls hit `OLLAMA_BASE_URL` (local) and non-local URLs are refused; `test_no_cloud.py` records every request host during inference and report generation and fails on any non-local host. Exceptions to know about: faster-whisper downloads model weights from Hugging Face on first use (no audio sent; set `WHISPER_LOCAL_FILES_ONLY=true` after), and Obsidian Sync/Tailscale coordination. iOS Dictate/Siri and iCloud fallbacks are Apple-cloud — see `companions/ios_shortcuts.md`.
+- **Local inference** — all Ollama calls hit `OLLAMA_BASE_URL` (local) and non-local URLs are refused; `test_no_cloud.py` records every request host during inference and report generation and fails on any non-local host. Exceptions to know about: faster-whisper downloads model weights from Hugging Face on first use (no audio sent; set `WHISPER_LOCAL_FILES_ONLY=true` after), Obsidian Sync/Tailscale coordination, and **research ingest fetches each saved URL once** (bounded 8s/512KB, http/https public hosts only — private/loopback/tailnet targets and redirects to them are refused; the site sees the Hub's IP and the URL). Set `HEALTHVAULT_RESEARCH_FETCH=0` in the backend environment to disable fetching entirely (notes are still saved from URL/title). iOS Dictate/Siri and iCloud fallbacks are Apple-cloud — see `companions/ios_shortcuts.md`.
 - **Authenticated API** — token required when `HEALTHVAULT_TOKEN` is set; loopback-only otherwise. CORS allows exact configured origins plus loopback/Tailscale-CGNAT patterns, no credentials.
 - **Vault out of git** — real vault outside the repo; in-repo skeleton content git-ignored except templates/.gitkeep.
 - **Clinical guardrails** — allowlisted terms only (diagnoses dropped + flagged), patient-entered severity, sanitized report narrative, current meds + allergies always rendered.

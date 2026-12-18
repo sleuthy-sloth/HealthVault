@@ -1,28 +1,66 @@
+"""Request schemas with hard size limits (input hardening).
+
+Every free-text field is capped so a single request cannot exhaust memory
+or disk on the Hub. Caps are generous for legitimate personal use.
+"""
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
+
+# Caps (characters unless noted).
+MAX_TEXT_CHARS = 20_000
+MAX_NOTE_CHARS = 5_000
+MAX_URL_CHARS = 2_048
+MAX_URLS = 50
+MAX_TITLE_CHARS = 500
+MAX_SOURCE_CHARS = 100
+MAX_ICS_CHARS = 2_000_000  # ~2 MB of ICS text
+MAX_CLINICAL_TERMS = 20
+MAX_TERM_CHARS = 80
+MAX_SEMANTIC_EDGES = 200
+
+UrlStr = Annotated[str, Field(max_length=MAX_URL_CHARS)]
+TermStr = Annotated[str, Field(min_length=1, max_length=MAX_TERM_CHARS)]
 
 
 class TextIngestRequest(BaseModel):
-    text: str = Field(min_length=1)
-    note: str | None = None
+    text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    note: str | None = Field(default=None, max_length=MAX_NOTE_CHARS)
 
 
 class ResearchSource(BaseModel):
-    url: str
-    title: str | None = None
+    url: UrlStr
+    title: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
 
 
 class ResearchIngestRequest(BaseModel):
-    urls: list[str] = Field(default_factory=list)
-    sources: list[ResearchSource] = Field(default_factory=list)
-    source: str = "manual"
+    urls: list[UrlStr] = Field(default_factory=list, max_length=MAX_URLS)
+    sources: list[ResearchSource] = Field(default_factory=list, max_length=MAX_URLS)
+    source: str = Field(default="manual", max_length=MAX_SOURCE_CHARS)
 
 
 class GraphRebuildRequest(BaseModel):
-    threshold: float = 0.6
-    max_semantic: int = 25
+    threshold: float = Field(default=0.6, ge=0.0, le=1.0)
+    max_semantic: int = Field(default=25, ge=0, le=MAX_SEMANTIC_EDGES)
 
 
 class CalendarImportRequest(BaseModel):
-    ics: str | None = None
+    ics: str | None = Field(default=None, max_length=MAX_ICS_CHARS)
+
+
+class NotePatchRequest(BaseModel):
+    """PATCH /api/notes/{note_id} body.
+
+    Both fields are optional; omitted means "leave unchanged", while an
+    explicit ``"severity": null`` clears the severity. The route uses
+    ``model_fields_set`` to tell the two apart.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    severity: int | None = Field(default=None, ge=1, le=10)
+    clinical_terms: list[TermStr] | None = Field(
+        default=None, max_length=MAX_CLINICAL_TERMS
+    )

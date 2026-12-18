@@ -25,7 +25,7 @@ _MEDIA_TYPES = {
 
 @router.get("/media")
 def media_route(
-    path: str = Query(..., description="Vault-relative path inside 03_Media/"),
+    path: str = Query(..., max_length=1024, description="Vault-relative path inside 03_Media/"),
     settings: Settings = Depends(get_settings),
 ) -> FileResponse:
     vault = settings.vault.resolve()

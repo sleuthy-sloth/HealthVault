@@ -60,12 +60,15 @@ export default function ReportsView() {
 
   return (
     <div className="space-y-5">
-      {error ? (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>
-      ) : null}
+      <div aria-live="polite">
+        {error ? (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>
+        ) : null}
+        {busyId ? <p className="text-sm text-slate-600">Generating report…</p> : null}
+      </div>
 
       {lastResult ? (
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+        <div aria-live="polite" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
           <p className="font-semibold">Report ready for {lastResult.provider.name}</p>
           <p className="mt-1 text-xs">
             Saved to {lastResult.markdown_path}
@@ -75,6 +78,7 @@ export default function ReportsView() {
           <div className="mt-3 flex flex-wrap gap-2">
             <Link
               href={`/exam?path=${encodeURIComponent(lastResult.markdown_path)}`}
+              aria-label={`Open report for ${lastResult.provider.name} in Exam Room Mode`}
               className="inline-flex min-h-11 items-center rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700"
             >
               Open in Exam Room Mode
@@ -88,6 +92,7 @@ export default function ReportsView() {
           <h2 className="text-lg font-bold">Upcoming providers</h2>
           <button
             type="button"
+            aria-label="Refresh providers and reports"
             onClick={() => void load()}
             className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
           >
@@ -95,7 +100,9 @@ export default function ReportsView() {
           </button>
         </div>
 
-        {loading ? <p className="text-sm text-slate-600">Loading providers…</p> : null}
+        <div aria-live="polite">
+          {loading ? <p className="text-sm text-slate-600">Loading providers…</p> : null}
+        </div>
 
         {!loading && providers.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
@@ -124,6 +131,7 @@ export default function ReportsView() {
               </p>
               <button
                 type="button"
+                aria-label={`Generate update report for ${p.name}`}
                 onClick={() => void generate(p)}
                 disabled={busyId !== null}
                 className="mt-3 min-h-11 w-full rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
@@ -161,6 +169,7 @@ export default function ReportsView() {
               <div className="flex shrink-0 gap-2">
                 <Link
                   href={`/exam?path=${encodeURIComponent(r.markdown_path)}`}
+                  aria-label={`Open ${r.provider || "provider"} report from ${fmtDate(r.generated)} in Exam Room Mode`}
                   className="inline-flex min-h-11 items-center rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700"
                 >
                   Exam Room

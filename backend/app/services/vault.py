@@ -1,8 +1,21 @@
-"""Obsidian vault I/O: Markdown + YAML frontmatter, slugs, ids, note helpers."""
+"""Obsidian vault I/O: Markdown + YAML frontmatter, slugs, ids, note helpers.
+
+All note writes are atomic (temp file in the same directory + ``os.replace``)
+so a crash mid-write can never leave a truncated note behind. This covers
+every writer that goes through :func:`write_note`/:func:`update_note`,
+including calendar sync (which updates providers via ``update_note``).
+
+Delete propagation: the vault is the source of truth. Deleting a note file
+and then rebuilding the graph (``POST /api/graph/rebuild``) removes its
+graph node/edges and prunes/replaces its vectors in the derived stores.
+See ``docs/BACKUP.md`` for the full delete + backup-purge procedure.
+"""
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Iterator
@@ -30,6 +43,7 @@ VAULT_SUBDIRS = [
     REPORTS_DIR,
     SYSTEM_DIR,
     f"{INBOX_DIR}/_processed",
+    f"{INBOX_DIR}/_failed",
 ]
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -107,12 +121,57 @@ def read_note(path: Path) -> tuple[dict, str]:
     return dict(post.metadata), post.content
 
 
-def write_note(path: Path, metadata: dict[str, Any], body: str) -> Path:
+def sanitize_title(text: Any, max_len: int = 300) -> str:
+    """Strip Markdown/HTML injection from a title written into a vault note.
+
+    Titles can come from untrusted places (saved web pages, LLM output), so
+    links, images, wikilinks, headings, blockquotes, raw HTML and emphasis
+    markers are removed and the result is collapsed to a single line. Link
+    text is kept; link/image targets are dropped.
+    """
+    out = str(text or "")
+    out = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", out)  # images (incl. target)
+    out = re.sub(r"!\[\[[^\]]*\]\]", "", out)  # Obsidian embeds
+    out = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", out)  # links -> link text
+    out = re.sub(r"\[\[([^\]|]+)\|([^\]]+)\]\]", r"\2", out)  # [[target|label]]
+    out = re.sub(r"\[\[([^\]]+)\]\]", r"\1", out)  # [[target]]
+    out = re.sub(r"<[^>]+>", "", out)  # raw HTML
+    out = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", out)  # headings
+    out = re.sub(r"(?m)^\s*>\s?", "", out)  # blockquotes
+    out = out.replace("**", "").replace("__", "").replace("`", "")
+    out = re.sub(r"\s+", " ", out).strip(" #>-")
+    return out[:max_len].rstrip()
+
+
+def atomic_write_text(path: Path, text: str) -> Path:
+    """Write ``text`` to ``path`` atomically (same-dir temp + os.replace).
+
+    A crash leaves either the old file or the new file, never a truncated
+    mix, and the temp file is cleaned up on failure.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    clean = {k: v for k, v in metadata.items() if v is not None}
-    post = frontmatter.Post(body, **clean)
-    path.write_text(frontmatter.dumps(post, sort_keys=False) + "\n", encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return path
+
+
+def write_note(path: Path, metadata: dict[str, Any], body: str) -> Path:
+    clean = {k: v for k, v in metadata.items() if v is not None}
+    if isinstance(clean.get("title"), str):
+        clean["title"] = sanitize_title(clean["title"])
+    post = frontmatter.Post(body, **clean)
+    return atomic_write_text(path, frontmatter.dumps(post, sort_keys=False) + "\n")
 
 
 def update_note(path: Path, updates: dict[str, Any], body: str | None = None) -> dict:
@@ -134,6 +193,21 @@ def iter_notes(vault: Path, subdir: str) -> Iterator[tuple[Path, dict, str]]:
         except Exception:
             continue
         yield path, meta, body
+
+
+NOTE_DIRS = [SYMPTOMS_DIR, MEDS_DIR, RESEARCH_DIR, PROVIDERS_DIR, REPORTS_DIR]
+
+
+def find_note_by_id(vault: Path, note_id: str) -> tuple[Path, dict, str] | None:
+    """Locate a note by frontmatter ``id`` across the content folders."""
+    wanted = str(note_id or "").strip()
+    if not wanted:
+        return None
+    for sub in NOTE_DIRS:
+        for path, meta, body in iter_notes(vault, sub):
+            if str(meta.get("id") or "") == wanted:
+                return path, meta, body
+    return None
 
 
 def wikilink(path_or_name: str) -> str:
@@ -205,7 +279,9 @@ def write_research_note(
     summary: str | None = None,
 ) -> tuple[Path, dict, bool]:
     ensure_vault(vault)
-    url = (url or "").strip()
+    # URLs land inside <...> in the note body; drop whitespace/angle
+    # brackets so a crafted URL cannot break out into Markdown/HTML.
+    url = re.sub(r"[\s<>]+", "", url or "")
     if not url:
         raise ValueError("url is required")
     # Skip duplicates by frontmatter url.
@@ -213,7 +289,7 @@ def write_research_note(
         if str(meta.get("url", "")).strip() == url:
             return existing_path, meta, False
 
-    title = (title or url).strip()
+    title = sanitize_title(title or url) or url
     slug = slugify(title)[:60]
     path = unique_path(vault / RESEARCH_DIR / f"{slug}.md")
     meta = {

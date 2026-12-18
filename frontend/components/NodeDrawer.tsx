@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import CorrectionEditor from "@/components/CorrectionEditor";
 import SafeMarkdown, { AuthImage } from "@/components/SafeMarkdown";
 import { apiGet, errorMessage } from "@/lib/api";
 import type { ClinicalTerm, NodeDetail, RelatedEdge } from "@/lib/types";
@@ -36,6 +37,55 @@ export default function NodeDrawer({
   const [detail, setDetail] = useState<NodeDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  const close = useCallback(() => {
+    onClose();
+    // Return focus to whatever opened the drawer (a graph node, a link…).
+    openerRef.current?.focus?.();
+  }, [onClose]);
+
+  // Dialog behaviour: remember the opener, focus Close on open, keep Tab
+  // inside the panel, Esc closes.
+  useEffect(() => {
+    if (!nodeId) return;
+    if (!openerRef.current || !panelRef.current?.contains(openerRef.current)) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && !panelRef.current?.contains(active)) {
+        openerRef.current = active;
+      }
+    }
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        return;
+      }
+      if (e.key !== "Tab" || !panelRef.current) return;
+      const focusable = Array.from(
+        panelRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+    // Only on open / node change, not on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodeId]);
 
   useEffect(() => {
     if (!nodeId) {
@@ -99,24 +149,31 @@ export default function NodeDrawer({
 
   return (
     <>
-      <button
-        type="button"
-        aria-label="Close node details"
-        onClick={onClose}
+      <div
+        aria-hidden="true"
+        onClick={close}
         className="fixed inset-0 z-30 cursor-default bg-slate-900/20"
       />
-      <aside className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl">
+      <aside
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="node-drawer-title"
+        className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl"
+      >
         <div className="flex items-start justify-between gap-2 border-b border-slate-200 px-4 py-3">
           <div className="min-w-0">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
               {detail?.type ?? "note"}
             </div>
-            <h2 className="break-words text-lg font-bold leading-tight">{detail?.label ?? "Loading…"}</h2>
+            <h2 id="node-drawer-title" className="break-words text-lg font-bold leading-tight">{detail?.label ?? "Loading…"}</h2>
             {detail?.path ? <p className="mt-0.5 truncate text-xs text-slate-500">{detail.path}</p> : null}
           </div>
           <button
             type="button"
-            onClick={onClose}
+            ref={closeRef}
+            onClick={close}
+            aria-label="Close node details"
             className="min-h-10 shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
           >
             Close
@@ -124,10 +181,12 @@ export default function NodeDrawer({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 text-sm">
-          {loading ? <p className="text-slate-600">Loading note…</p> : null}
-          {error ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-red-800">{error}</div>
-          ) : null}
+          <div aria-live="polite">
+            {loading ? <p className="text-slate-600">Loading note…</p> : null}
+            {error ? (
+              <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-red-800">{error}</div>
+            ) : null}
+          </div>
 
           {detail ? (
             <>
@@ -147,7 +206,36 @@ export default function NodeDrawer({
                 ))}
               </div>
 
-              {terms.length > 0 ? (
+              {detail.type === "symptom" ? (
+                <section>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Clinical terminology reference
+                  </h3>
+                  <CorrectionEditor
+                    key={detail.id}
+                    noteId={detail.id}
+                    initialSeverity={severity}
+                    initialTerms={terms}
+                    onSaved={({ severity: nextSeverity, terms: nextTerms }) =>
+                      setDetail((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              meta: {
+                                ...(prev.meta ?? {}),
+                                severity: nextSeverity,
+                                clinical_terms: nextTerms.map((term) => ({ term })),
+                              },
+                            }
+                          : prev,
+                      )
+                    }
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Patient-reported summary reference — not a diagnosis.
+                  </p>
+                </section>
+              ) : terms.length > 0 ? (
                 <section>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                     Clinical terminology reference
@@ -171,11 +259,15 @@ export default function NodeDrawer({
               {images.length > 0 ? (
                 <section className="space-y-2">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">Photos</h3>
-                  {images.map((rel) => (
+                  {images.map((rel, i) => (
                     <AuthImage
                       key={rel}
                       path={`/api/media?path=${encodeURIComponent(rel)}`}
-                      alt={rel}
+                      alt={
+                        images.length > 1
+                          ? `Photo ${i + 1} of ${images.length} attached to “${detail.label}”`
+                          : `Photo attached to “${detail.label}”`
+                      }
                       className="max-h-72 w-full rounded-xl border border-slate-200 object-contain"
                     />
                   ))}

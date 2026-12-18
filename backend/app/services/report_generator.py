@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Settings
-from .llm import LLMUnavailable, load_prompt
+from .llm import UNTRUSTED_DATA_INSTRUCTION, LLMUnavailable, load_prompt, wrap_untrusted
 from .terminology import DISCLAIMER, clamp_severity
 from .vault import (
     MEDIA_DIR,
@@ -437,8 +437,20 @@ def _llm_narrative(data: dict[str, Any], llm: Any | None) -> dict[str, Any]:
                 {"title": r["title"], "url": r["url"]} for r in data["research"][:15]
             ],
         }
-        prompt = load_prompt("report").format(data=json.dumps(slim, default=str, indent=1))
-        parsed = llm.chat_json(prompt, system="You output only valid JSON. You never diagnose.")
+        # Note/research content inside the JSON is untrusted: delimit it
+        # and tell the model to ignore instructions embedded in it.
+        prompt = load_prompt("report").format(
+            data=wrap_untrusted(
+                json.dumps(slim, default=str, indent=1), "report_data"
+            )
+        )
+        parsed = llm.chat_json(
+            prompt,
+            system=(
+                "You output only valid JSON. You never diagnose. "
+                + UNTRUSTED_DATA_INSTRUCTION
+            ),
+        )
         overview = _sanitize_narrative_text(str(parsed.get("overview") or ""), 600)
         questions = [
             _sanitize_narrative_text(str(q), 240)

@@ -27,10 +27,23 @@ read the Dictate/iCloud warnings below: two optional steps *can* send data to Ap
 > accept iCloud knowingly. The destinations below say `Obsidian → HealthVault → 00_Inbox`
 > — point them at the On My iPhone copy if you have one.
 >
-> Fallbacks: when the Hub is offline, the voice/photo shortcuts save the raw file into the vault's
-> `00_Inbox/` folder so the Hub's watcher processes it next time it is running (and Obsidian Sync
-> delivers it to the other devices). That requires the vault to be reachable in the **Files** app.
+> Fallbacks: when the Hub is offline **or returns a non-2xx error** (401 wrong token, 400/503
+> processing failure), the voice/photo shortcuts save the raw file into the vault's `00_Inbox/`
+> folder so the Hub's watcher processes it next time it is running (and Obsidian Sync delivers it
+> to the other devices). That requires the vault to be reachable in the **Files** app.
 > If your vault is app-private, use the Files app to move the file manually, or keep the Hub online.
+>
+> **Checking success honestly:** Shortcuts' **Get Contents of URL** does not expose the raw HTTP
+> status code, and an error response still returns a JSON body (`{"detail": ...}`) — so
+> "[Contents of URL] has any value" is **not** a success check; it would treat a 401 as saved and
+> silently lose the capture. The recipes below instead check for a key that only a 2xx success
+> body contains (`id` for voice/photo, `kind` for research) and fall back otherwise. Treat any
+> response without that key as a failed upload.
+>
+> **Quarantined failures:** a file the Hub receives or finds in `00_Inbox/` but cannot process is
+> not silently deleted — check `00_Inbox/` and, if present, its `_failed/` quarantine subfolder
+> (and `_processed/` for successes). If a capture seems missing, look there before re-recording;
+> fix the cause (token, Whisper/model down) and move the file back into `00_Inbox/` to retry.
 
 ---
 
@@ -47,9 +60,11 @@ read the Dictate/iCloud warnings below: two optional steps *can* send data to Ap
    - Add field `file`: type **File** → choose the **Recorded Audio** variable.
    - Add field `note`: type **Text** → choose the **Dictated Text** / **Provided Input** variable (or leave blank).
    - If your iOS version shows **Show Error**, turn it **off** (so the shortcut can continue to the fallback).
-5. Add **If** → `[Contents of URL]` `[has any value]`:
+5. Add **Get Dictionary from** → `[Contents of URL]`, then **Get Dictionary Value** → key `id`.
+   Add **If** → `[Dictionary Value]` `[has any value]` (only a 2xx success body has `id`; a
+   401/400/503 error body does not — see "Checking success honestly" above):
    - **If** true: **Quick Look** `[Contents of URL]` (shows the structured note summary) or **Show Notification**.
-   - **Otherwise**: **Save File**:
+   - **Otherwise** (Hub offline or non-2xx): **Save File**:
      - File: **Recorded Audio**
      - Ask Where to Save: **Off**, destination: `Obsidian → HealthVault → 00_Inbox` (On My iPhone copy preferred — see cloud warning)
      - Name: `voice-<Current Date>`.m4a — tap the name field, insert **Current Date** formatted
@@ -75,9 +90,10 @@ Result: the Hub transcribes locally with Whisper, structures it, and writes a no
    - Field `file`: type **File** → **Photo** variable.
    - Field `note`: type **Text** → **Provided Input** variable.
    - Turn off **Show Error** if available.
-5. Add **If** → `[Contents of URL]` `[has any value]`:
+5. Add **Get Dictionary from** → `[Contents of URL]`, then **Get Dictionary Value** → key `id`.
+   Add **If** → `[Dictionary Value]` `[has any value]` (2xx-only key; error bodies lack it):
    - **If** true: **Quick Look** `[Contents of URL]`.
-   - **Otherwise**: **Save File** — File: **Photo**; destination `Obsidian → HealthVault → 00_Inbox` (On My iPhone preferred);
+   - **Otherwise** (Hub offline or non-2xx): **Save File** — File: **Photo**; destination `Obsidian → HealthVault → 00_Inbox` (On My iPhone preferred);
      Name: `photo-<Current Date>.jpg` (format `yyyy-MM-dd-HHmmss`). 
 6. Enable **Use with Siri** ("Hey Siri, log symptom photo").
 
@@ -97,16 +113,23 @@ structures the note, and the photo is copied to `03_Media/YYYY-MM/`.
    - Request Body: **JSON**
    - Field `urls` (Array): choose the **Share Sheet Input** (Shortcuts sends the shared URLs as an array).
    - Field `source` (Text): `ios-share-sheet`.
-4. Add **If** → `[Contents of URL]` `[has any value]`:
+   - If your iOS version shows **Show Error**, turn it **off** (so the shortcut can continue to the fallback).
+4. Add **Get Dictionary from** → `[Contents of URL]`, then **Get Dictionary Value** → key `kind`.
+   Add **If** → `[Dictionary Value]` `[is]` `research` (a duplicate URL still returns 2xx with
+   `kind: research` and an empty `created` list — that counts as saved; error bodies have no `kind`):
    - **If** true: **Show Notification** — "Saved to HealthVault research".
-   - **Otherwise** (Hub offline): **Open URLs** with an Obsidian `obsidian://new` link to a note in `00_Inbox`:
+   - **Otherwise** (Hub offline or non-2xx): **Save File** the shared URL/text to
+     `Obsidian → HealthVault → 00_Inbox` (On My iPhone preferred) as `research-<Current Date>.txt`
+     containing the shared URL, **or** **Open URLs** with an Obsidian `obsidian://new` link to a note in `00_Inbox`:
      - Use **URL Encode** on the shared URL/text, then build:
        `obsidian://new?vault=HealthVault&file=00_Inbox/research-<encoded date>&content=<encoded shared URL>`
      - Add **Open URLs** (`obsidian://new?...`). This creates an inbox note in Obsidian; the Hub saves it as research when you paste it into `/api/ingest/research` or move it to `00_Inbox` (the watcher processes text files automatically).
 5. Optional: show it on the Share Sheet only (turn off Home Screen).
 
-Result: the Hub saves a research note in `04_Research/` with the URL and title; after
-**Rebuild graph** it is linked semantically to related symptoms.
+Result: the Hub saves a research note in `04_Research/` with the URL and title, and attempts one
+bounded fetch of the page (title/description/excerpt stored on the note; `fetch_status:
+fetch_failed` if offline/blocked — the note is still saved). The graph auto-rebuilds (debounced)
+after ingest; semantic links regenerate when Ollama is reachable.
 
 ---
 
@@ -114,7 +137,10 @@ Result: the Hub saves a research note in `04_Research/` with the URL and title; 
 
 - **Shortcuts cannot reach the Hub / 401**: verify Tailscale is connected, `tailscale serve 8000`
   is running on the Hub, and every Get Contents of URL action has the `X-HealthVault-Token`
-  header matching `HEALTHVAULT_TOKEN` in the Hub's `.env`.
+  header matching `HEALTHVAULT_TOKEN` in the Hub's `.env`. A 401 now triggers the Files/`00_Inbox`
+  fallback instead of looking like success — if captures keep landing in the inbox, the token
+  (or Hub availability) is the first thing to check. Also check `00_Inbox/_failed/` (quarantined
+  failures, if present) before assuming a capture was lost.
 - **http vs https**: always use the `tailscale serve` printed `https://...ts.net` base URL in
   every shortcut above; do not expose the Hub on a LAN/Tailscale IP with `0.0.0.0`.
 - **Fallback folder**: `Save File` destinations are chosen once in the shortcut editor and stored as a

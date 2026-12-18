@@ -30,6 +30,9 @@ export interface GraphEdge {
 export interface GraphResponse {
   nodes: GraphNode[];
   edges: GraphEdge[];
+  /** Present only if the Hub sends them; the UI must not assume them. */
+  generated_at?: string | null;
+  stale?: boolean;
   counts?: {
     nodes: number;
     edges: number;
@@ -106,9 +109,29 @@ export interface IngestResult {
   transcript?: string;
   description?: string;
   media?: string;
+  dropped_terms?: string[];
 }
 
 export interface ClinicalTerm {
   term: string;
   code_hint?: string;
+}
+
+/**
+ * PATCH /api/notes/{note_id} — patient correction of the extracted
+ * severity / clinical terms. The Hub allowlist-filters clinical_terms and
+ * reports any it dropped so the UI can say so instead of silently losing
+ * what the patient typed.
+ */
+export interface NoteCorrectionRequest {
+  severity: number | null;
+  clinical_terms: string[];
+}
+
+export interface NoteCorrectionResponse {
+  id: string;
+  severity: number | null;
+  /** Term strings, or term objects if the Hub includes code hints. */
+  clinical_terms: (string | ClinicalTerm)[];
+  dropped_terms: string[];
 }

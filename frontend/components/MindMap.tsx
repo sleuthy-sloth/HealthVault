@@ -98,7 +98,13 @@ function clusterGraph(graph: GraphResponse): { nodes: HealthNodeType[]; edges: E
       const rowCount = r === rows - 1 ? list.length - r * cols : cols;
       const x = cx + (c - (rowCount - 1) / 2) * sx;
       const y = cy + (r - (rows - 1) / 2) * sy;
-      nodes.push({ id: n.id, type: "health", position: { x, y }, data: { node: n } });
+      nodes.push({
+        id: n.id,
+        type: "health",
+        position: { x, y },
+        data: { node: n },
+        ariaLabel: `${n.type}: ${n.label}. Activate to open details.`,
+      });
     });
   });
 
@@ -133,6 +139,7 @@ export default function MindMap() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [rebuilding, setRebuilding] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState<HealthNodeType>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
@@ -143,6 +150,9 @@ export default function MindMap() {
     try {
       const data = await apiGet<GraphResponse>("/api/graph");
       setGraph(data);
+      setStatus(
+        `Graph loaded: ${data.nodes.length} node${data.nodes.length === 1 ? "" : "s"}, ${data.edges.length} links.`,
+      );
       const layout = clusterGraph(data);
       setNodes(layout.nodes);
       setEdges(layout.edges);
@@ -163,11 +173,14 @@ export default function MindMap() {
   const rebuild = useCallback(async () => {
     setRebuilding(true);
     setError(null);
+    setStatus("Rebuilding graph…");
     try {
       await apiPost<{ status: string }>("/api/graph/rebuild", {});
       await load();
+      setStatus("Graph rebuilt.");
     } catch (err) {
       setError(errorMessage(err));
+      setStatus("Graph rebuild failed.");
     } finally {
       setRebuilding(false);
     }
@@ -208,6 +221,21 @@ export default function MindMap() {
         ) : null}
       </div>
 
+      <p className="text-xs text-slate-600">
+        {graph?.generated_at
+          ? `Graph generated ${graph.generated_at.slice(0, 16).replace("T", " ")}. `
+          : ""}
+        {graph?.stale
+          ? "New entries are waiting to be linked — rebuild to include them. "
+          : "Graph updates automatically after new entries (debounced rebuild); "}
+        use <strong>Rebuild graph</strong> to force it now.
+      </p>
+
+      <div aria-live="polite" className="text-xs text-slate-600">
+        {status ? <p>{status}</p> : null}
+        {loading ? <p>Loading graph…</p> : null}
+      </div>
+
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
         {Object.entries({
           symptom: "Symptoms",
@@ -218,6 +246,7 @@ export default function MindMap() {
         }).map(([type, label]) => (
           <span key={type} className="inline-flex items-center gap-1.5">
             <span
+              aria-hidden="true"
               className="inline-block h-3 w-3 rounded-full border-2"
               style={{ background: colorOf(type).bg, borderColor: colorOf(type).border }}
             />
@@ -225,18 +254,20 @@ export default function MindMap() {
           </span>
         ))}
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-0.5 w-5 bg-orange-500" /> within 72h of med change
+          <span aria-hidden="true" className="inline-block h-0.5 w-5 bg-orange-500" /> within 72h of med change
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-0.5 w-5 border-t-2 border-dashed border-violet-500" /> similarity
+          <span aria-hidden="true" className="inline-block h-0.5 w-5 border-t-2 border-dashed border-violet-500" /> similarity
         </span>
       </div>
 
-      {error ? (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-          {error}
-        </div>
-      ) : null}
+      <div aria-live="polite">
+        {error ? (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+            {error}
+          </div>
+        ) : null}
+      </div>
 
       <div className="relative h-[72vh] min-h-[420px] w-full overflow-hidden rounded-2xl border border-slate-200 bg-white">
         <ReactFlow

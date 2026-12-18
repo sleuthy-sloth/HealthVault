@@ -1,5 +1,11 @@
 """SQLite knowledge graph synced from the Obsidian vault.
 
+This is a *derived* store with replace semantics: every rebuild deletes
+nodes (and their edges) whose notes/media no longer exist in the vault,
+and prunes/replaces vectors for deleted notes. So the delete path is:
+delete the note file from the vault, then ``POST /api/graph/rebuild``.
+See ``docs/BACKUP.md``.
+
 Edges:
   explicit  - wikilinks and YAML related_* fields
   temporal  - symptoms within 72h of a medication changelog entry
@@ -205,7 +211,16 @@ def rebuild_graph(
     conn: sqlite3.Connection | None = None,
     why_fn: Callable[[str, str], str] | None = None,
 ) -> dict:
-    """Rebuild the graph from the vault. Safe to call repeatedly."""
+    """Rebuild the graph from the vault with replace semantics.
+
+    Nodes whose notes no longer exist are deleted along with their edges,
+    and (when a vector store is supplied) vectors for deleted
+    symptom/research notes are pruned even if the LLM is unavailable.
+    Safe to call repeatedly; all graph mutations commit together.
+    """
+    # Defensive bounds (the API schema enforces these too).
+    threshold = min(1.0, max(0.0, float(threshold)))
+    max_semantic = min(200, max(0, int(max_semantic)))
     vault = settings.vault
     owns_conn = conn is None
     conn = conn or connect(settings.graph_db)
@@ -231,7 +246,21 @@ def rebuild_graph(
             alias_map.setdefault(alias, node["id"])
     by_id = {n["id"]: n for n in nodes}
 
+    # Replace semantics: edges are rebuilt from scratch and nodes whose
+    # notes were deleted from the vault are removed (not just orphaned).
+    existing_ids = {r[0] for r in conn.execute("SELECT id FROM nodes")}
+    removed_ids = sorted(existing_ids - ids)
+    # Preserve semantic edges so a rebuild while Ollama is down (now
+    # frequent via debounced auto-rebuild) does not silently unlink
+    # symptom<->research. Restored below if the semantic step is skipped.
+    preserved_semantic = conn.execute(
+        "SELECT source, target, label, weight FROM edges WHERE type='semantic'"
+    ).fetchall()
     conn.execute("DELETE FROM edges")
+    for i in range(0, len(removed_ids), 500):
+        chunk = removed_ids[i : i + 500]
+        placeholders = ",".join("?" * len(chunk))
+        conn.execute(f"DELETE FROM nodes WHERE id IN ({placeholders})", chunk)
     for node in nodes:
         _upsert_node(
             conn,
@@ -246,7 +275,23 @@ def rebuild_graph(
             },
         )
 
-    stats = {"nodes": len(nodes), "explicit": 0, "temporal": 0, "semantic": 0}
+    stats = {
+        "nodes": len(nodes),
+        "explicit": 0,
+        "temporal": 0,
+        "semantic": 0,
+        "removed_nodes": len(removed_ids),
+        "vectors_pruned": 0,
+    }
+
+    # Delete propagation for vectors, independent of LLM availability:
+    # only symptom/research notes are ever indexed.
+    if vector_store is not None and hasattr(vector_store, "prune_to"):
+        try:
+            keep = {n["id"] for n in nodes if n["type"] in ("symptom", "research")}
+            stats["vectors_pruned"] = int(vector_store.prune_to(keep) or 0)
+        except Exception:
+            pass
 
     def add(source: str, target: str | None, type_: str, label: str, weight: float = 1.0) -> bool:
         if not target or target not in ids or target == source:
@@ -309,12 +354,18 @@ def rebuild_graph(
                     stats["temporal"] += 1
 
     # --- Semantic: symptom <-> research via local embeddings + vectors ---
+    semantic_done = False
     if llm is not None and vector_store is not None:
         try:
-            _semantic_edges(nodes, by_id, add, stats, llm=llm, vector_store=vector_store,
-                            threshold=threshold, max_semantic=max_semantic, why_fn=why_fn, settings=settings)
+            semantic_done = _semantic_edges(
+                nodes, by_id, add, stats, llm=llm, vector_store=vector_store,
+                threshold=threshold, max_semantic=max_semantic, why_fn=why_fn, settings=settings)
         except Exception:
-            pass
+            semantic_done = False
+    if not semantic_done:
+        for source, target, label, weight in preserved_semantic:
+            if add(source, target, "semantic", label, weight=weight or 1.0):
+                stats["semantic"] += 1
 
     conn.commit()
     if owns_conn:
@@ -334,16 +385,16 @@ def _semantic_edges(
     max_semantic: int,
     why_fn: Callable[[str, str], str] | None,
     settings: Settings,
-) -> None:
+) -> bool:
     symptoms = [n for n in nodes if n["type"] == "symptom"]
     research = [n for n in nodes if n["type"] == "research"]
     if not symptoms or not research:
-        return
+        return True  # nothing to link; not a failure
     try:
         if hasattr(llm, "available") and not llm.available():
-            return
+            return False
     except Exception:
-        return
+        return False
 
     research_by_id = {n["id"]: n for n in research}
     rows = []
@@ -358,31 +409,53 @@ def _semantic_edges(
         rows.append({"id": node["id"], "text": text, "vector": vec, "meta": {"type": node["type"]}})
 
     try:
-        vector_store.add(rows)
+        # Replace (not append) so vectors for deleted/renamed notes do
+        # not linger; fall back to upsert-add for minimal fake stores.
+        if hasattr(vector_store, "replace_all"):
+            vector_store.replace_all(rows)
+        else:
+            vector_store.add(rows)
     except Exception:
         pass
 
-    added = 0
+    # Collect candidates per symptom, then distribute the global budget
+    # round-robin (best edge for every symptom first) so early symptoms
+    # cannot starve later ones.
+    per_symptom: list[list[tuple[float, str, str]]] = []
+    embedded_any = bool(rows)
     for symptom in symptoms:
-        if added >= max_semantic:
-            break
+        candidates: list[tuple[float, str, str]] = []
         text = _text_for_node(symptom)[:1200]
-        if not text:
-            continue
-        try:
-            vec = llm.embed_one(text) if hasattr(llm, "embed_one") else llm.embed([text])[0]
-            hits = vector_store.search(vec, limit=6)
-        except Exception:
-            continue
-        for hit in hits:
+        if text:
+            try:
+                vec = llm.embed_one(text) if hasattr(llm, "embed_one") else llm.embed([text])[0]
+                hits = vector_store.search(vec, limit=6)
+            except Exception:
+                hits = []
+            for hit in hits:
+                target = str(hit.get("id"))
+                if target not in research_by_id or target == symptom["id"]:
+                    continue
+                score = float(hit.get("score") or 0.0)
+                if score < threshold:
+                    continue
+                candidates.append((score, target, text))
+        candidates.sort(key=lambda c: -c[0])
+        per_symptom.append(candidates)
+    if not embedded_any and not any(per_symptom):
+        return False
+
+    added = 0
+    depth = 0
+    while added < max_semantic:
+        progressed = False
+        for symptom, candidates in zip(symptoms, per_symptom):
             if added >= max_semantic:
                 break
-            target = str(hit.get("id"))
-            if target not in research_by_id or target == symptom["id"]:
+            if depth >= len(candidates):
                 continue
-            score = float(hit.get("score") or 0.0)
-            if score < threshold:
-                continue
+            progressed = True
+            score, target, text = candidates[depth]
             research_node = research_by_id[target]
             rtext = _text_for_node(research_node)[:1200]
             label = ""
@@ -397,7 +470,10 @@ def _semantic_edges(
             if add(symptom["id"], target, "semantic", label, weight=round(score, 3)):
                 stats["semantic"] += 1
                 added += 1
-
+        if not progressed:
+            break
+        depth += 1
+    return True
 
 def _row_to_node(row: sqlite3.Row) -> dict:
     try:
@@ -413,6 +489,20 @@ def _row_to_node(row: sqlite3.Row) -> dict:
         "meta": meta,
         "updated_at": row["updated_at"],
     }
+
+
+def delete_node(conn: sqlite3.Connection, node_id: str) -> bool:
+    """Delete one node and all its edges. Returns True if a node existed.
+
+    Prefer deleting the vault note + rebuilding (the vault is the source
+    of truth); this helper is for targeted derived-store cleanup. Pair
+    with ``VectorStore.delete([node_id])`` to forget its vectors too.
+    """
+    init_db(conn)
+    conn.execute("DELETE FROM edges WHERE source = ? OR target = ?", (node_id, node_id))
+    cur = conn.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
+    conn.commit()
+    return cur.rowcount > 0
 
 
 def get_graph(conn: sqlite3.Connection) -> dict:

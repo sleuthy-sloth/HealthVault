@@ -12,7 +12,7 @@ Build a local-first, privacy-preserving Personal Health Knowledge Graph, Symptom
 - **iPad (Mind Map & Exam Room Companion):** Renders the touch-friendly Mind Map UI and displays offline-synced Provider Update Reports during appointments.
 - **Sync & Networking:**
   - Obsidian Sync (end-to-end encrypted) syncs the Markdown vault and attachments across all four devices.
-  - Tailscale connects all four devices over a private WireGuard mesh so Apple devices can securely reach the Windows Hub API (`http://<windows-tailscale-ip>:8000`) without exposing any ports to the public internet.
+  - Tailscale connects all four devices over a private WireGuard mesh so Apple devices can securely reach the Windows Hub API via `tailscale serve` (`https://<hub>.<tailnet>.ts.net`, proxied to loopback, token required) without exposing any ports to the public internet.
 
 ## 2. Core Data Layer: Obsidian Vault Schema
 All persistent user data lives as plain Markdown files with YAML frontmatter inside the Obsidian vault so it remains human-readable, portable, and offline-accessible on the iPad.
@@ -23,7 +23,7 @@ HealthVault/
 ├── 01_Symptoms/               # Processed symptom logs (YYYY-MM-DD-slug.md)
 ├── 02_Medications/            # Active meds & changelog (migrated from Notion)
 ├── 03_Media/                  # Symptom/body photos organized by YYYY-MM/
-├── 04_Research/               # Auto-ingested browser history, bookmarks, summaries
+├── 04_Research/               # Auto-ingested browser history + bookmarks, fetched excerpts
 ├── 05_Providers/              # Provider profiles & appointment logs
 ├── 06_Reports/                # Static Markdown & PDF update reports (offline-ready)
 └── _system/                   # Templates, clinical term mappings, local config
@@ -44,11 +44,19 @@ clinical_terms:
     code_hint: "ICD-10: R20.2"
   - term: "Facial flushing"
     code_hint: "ICD-10: R23.2"
-related_meds: ["[[Med-Name]]"]
+related_meds: ["[[02_Medications/med-name]]"]
 related_media: ["[[03_Media/2026-12/flush_01.jpg]]"]
 related_research: ["[[04_Research/histamine-flushing-study]]"]
 status: processed
 ```
+
+`related_meds` / `related_research` are populated deterministically at ingest (best-effort):
+`related_meds` = medication notes with a changelog/start/stop event in the 72h **before** the
+symptom (never after — a symptom cannot have followed a later change); `related_research` =
+research notes sharing an allowlisted clinical term (canonical term or alias) or a tag/body-system
+with the symptom. Both are capped at 10 and may be empty; they are links for review, not evidence
+of causation. Research notes additionally carry `fetch_status`
+(`fetched` | `fetch_failed` | `skipped`), `excerpt`, and `fetched_at` when applicable (Module 5).
 
 **Provider & Appointment Note** (`05_Providers/dr-smith-neurology.md`)
 ```yaml
@@ -84,15 +92,15 @@ changelog:
   - Vision Model: Local VLM (e.g. `llama3.2-vision` or `qwen2.5vl`) to generate objective visual descriptions and tags for uploaded symptom photos.
   - Audio Transcription: `faster-whisper` (local GPU) for transcribing voice brain-dumps.
   - Embeddings: `nomic-embed-text` (via Ollama) stored in LanceDB (embedded, zero-server vector database).
-- **Vault Watcher Daemon** (`backend/app/services/watcher.py`): Uses Python `watchdog` to monitor `HealthVault/`. When a new audio file, photo, or raw note lands in `00_Inbox/`, automatically transcribes/describes it, extracts structured symptom fields, suggests clinical terminology, links relevant existing notes via vector similarity, writes the structured Markdown note to `01_Symptoms/`, and updates the LanceDB index and knowledge graph SQLite table.
+- **Vault Watcher Daemon** (`backend/app/services/watcher.py`): Uses Python `watchdog` to monitor `HealthVault/`. When a new audio file, photo, or raw note lands in `00_Inbox/`, automatically transcribes/describes it, extracts structured symptom fields, suggests clinical terminology, links relevant existing notes (deterministic `related_meds`/`related_research`, see §2), writes the structured Markdown note to `01_Symptoms/`, and updates the LanceDB index. After any successful ingest (watcher or API) a **debounced graph rebuild** is scheduled (5s, coalesced across bursts; `HEALTHVAULT_GRAPH_AUTOREBUILD=0` disables); rebuild failures are logged, never fatal to ingest. Semantic edges regenerate when Ollama is reachable at rebuild time; a rebuild while Ollama is down preserves the previous semantic edges (for notes that still exist) instead of unlinking them.
 
 ### Module 2: Knowledge Graph & Mind Map Engine
 - **Graph Builder** (`backend/app/services/graph_store.py`): Maintains a lightweight SQLite graph index (nodes and edges tables) synced from the Obsidian vault.
-  - Node types: `symptom`, `medication`, `research`, `media`, `provider`, `body_system`.
+  - Node types: `symptom`, `medication`, `research`, `media`, `provider` (body systems are symptom frontmatter, not graph nodes).
   - Edge types:
     - Explicit links: Obsidian `[[wikilinks]]` and YAML `related_*` fields.
-    - Temporal links: Symptoms occurring within 72 hours of a medication changelog entry.
-    - Semantic links: High cosine-similarity matches between a symptom note and a research article (with an AI-generated 1-sentence "Why this is relevant" edge label so she never has to re-read whole articles to remember why she saved them).
+    - Temporal links: Symptoms occurring within 72 hours **after** a medication changelog entry (after-only).
+    - Semantic links: High cosine-similarity matches between a symptom note and a research article (with an AI-generated 1-sentence "Why this is relevant" edge label so she never has to re-read whole articles to remember why she saved them). Semantic generation is capped per rebuild (`max_semantic`, default 25) and the budget is distributed round-robin — every symptom's best match first — so early symptoms cannot starve later ones; explicit/temporal links are unaffected.
 
 ### Module 3: FastAPI Backend (`backend/app/main.py`)
 Expose the following endpoints bound to `127.0.0.1:8000`, reached from other devices via `tailscale serve 8000`. Every `/api/*` request requires the `HEALTHVAULT_TOKEN` shared secret (`X-HealthVault-Token` header or Bearer); with no token configured the API accepts loopback clients only. Never bind `0.0.0.0`:
@@ -117,30 +125,32 @@ Expose the following endpoints bound to `127.0.0.1:8000`, reached from other dev
 - **Views:**
   1. **Mind Map Explorer (Home):** Interactive node graph color-coded by type (Symptoms, Meds, Research, Photos). Tapping a node opens a side drawer showing the note, embedded photos, and AI-generated relevance explanations.
   2. **Quick Brain-Dump Logger:** Low-friction chat/voice UI designed for executive dysfunction—no giant checkbox grids required; accepts "I feel weird and dizzy when I stand up" and handles structuring automatically.
-  3. **Provider Update Generator:** Displays upcoming providers (synced from `05_Providers/` or optional ICS/CalDAV calendar feed). One-click "Generate Update Report" button that builds a concise summary of every new symptom, severity trend, med change, and relevant photo since the last visit with that specific provider.
+  3. **Provider Update Generator:** Displays upcoming providers (synced from `05_Providers/`, dates optionally updated by ICS import). One-click "Generate Update Report" button that builds a concise summary of every new symptom, severity trend, med change, and relevant photo since the last visit with that specific provider.
   4. **Exam Room Mode (iPad View):** Clean, high-contrast reader for generated reports with a toggleable "Advocacy & Charting Scripts" drawer (pre-written verbiage so she doesn't have to formulate responses live during a stressful appointment).
 
 ### Module 5: Companion Scripts & Integrations
 1. **MacBook Research Browser Daemon** (`companions/mac_browser_sync.py`):
    - Runs via `launchd` every 15 minutes on the MacBook.
-   - Reads the SQLite database of a dedicated browser profile (e.g. a separate Firefox profile `places.sqlite` or Chromium profile `History`/`Bookmarks`—never her general browsing).
-   - Copies the SQLite file to a temp path (avoiding browser lock errors), extracts new URLs since the last run, and POSTs them to the Windows Hub's `/api/ingest/research` endpoint.
+   - Reads the SQLite database of a dedicated browser profile (e.g. a separate Firefox profile `places.sqlite` or Chromium profile `History`—never her general browsing), plus bookmarks (Chrome `Bookmarks` JSON / Firefox `moz_bookmarks`; `--no-include-bookmarks` to disable).
+   - Copies the SQLite file to a temp path (avoiding browser lock errors), extracts new URLs since the last run, and POSTs them to the Windows Hub's `/api/ingest/research` endpoint **in batches**, advancing its state file after each successful batch (never jumping to "now" past unprocessed items; per-run `--limit` backlog continues next run).
+   - URL hygiene before sending: query strings/fragments/credentials stripped; a default denylist drops banking, patient-portal, mail, and password-manager domains (`--allow-domain`/`--deny-domain` or env vars override; `--no-default-denylist` disables defaults). It also refuses non-local/non-tailnet Hub URLs unless `--allow-remote`.
+   - **Research ingest fetch:** the Hub attempts one bounded fetch of each newly saved URL (8s timeout, 512KB cap, http/https only, public hosts only — private/loopback/link-local/tailnet addresses, hostnames resolving to them, and redirects to them are refused) and stores title/meta-description/short excerpt on the note (`fetch_status: fetched`). Offline/blocked/non-HTML still creates the note from URL/title (`fetch_status: fetch_failed`). This is a deliberate outbound exception: the site sees the Hub's IP and the URL. `HEALTHVAULT_RESEARCH_FETCH=0` disables it. Residual risk: DNS is re-resolved at connect time (rebinding TOCTOU), mitigated but not eliminated by redirect re-validation.
 2. **Notion-to-Obsidian Migration Script** (`scripts/migrate_notion.py`):
    - Parses exported Notion CSV + Markdown zips of her existing Medication Database and Changelog and converts them into clean `02_Medications/` Markdown files with YAML frontmatter.
 3. **Apple Shortcuts Specs** (`companions/ios_shortcuts.md`):
    - Provide exact step-by-step Shortcut recipes for iPhone/iPad:
-     - Log Symptom (Voice): Record Audio → POST to `http://<tailscale-ip>:8000/api/ingest/voice` (fallback: save audio to Obsidian `00_Inbox/` if Hub is offline).
+     - Log Symptom (Voice): Record Audio → POST to `https://<hub>.<tailnet>.ts.net/api/ingest/voice` with the Hub token (fallback: save audio to Obsidian `00_Inbox/` if the Hub is offline or returns non-2xx — success is checked via the response `id` key, since Shortcuts does not expose the raw status code).
      - Log Symptom (Photo): Take/Select Photo + Prompt for quick note → POST to `/api/ingest/photo` (fallback: save to `00_Inbox/`).
      - Save Medical Research: Share Sheet URL → POST to `/api/ingest/research`.
 4. **Calendar Integration** (`backend/app/services/calendar_sync.py`):
-   - Optional read-only ICS / CalDAV parser that detects appointments matching provider names in `05_Providers/` and automatically updates `last_visit` and `next_visit` dates.
+   - Optional read-only ICS parser (no CalDAV client; import an `.ics` export/feed file) that detects appointments matching provider names in `05_Providers/` and updates `last_visit`/`next_visit`. Basic RRULE expansion (DAILY/WEEKLY/MONTHLY, INTERVAL, COUNT, UNTIL, BYDAY for weekly, EXDATE, bounded), `TZID` conversion via zoneinfo (floating times are local), `STATUS:CANCELLED` ignored, strict provider matching (full name or title+last-name; ambiguous matches skipped and logged), `last_visit` never regresses on a stale ICS, and a past `next_visit` is cleared or replaced by the earliest future appointment.
 
 ## 4. Clinical Framing & Safety Guardrails
-- **Local inference:** All LLM, vision, and embedding calls must hit local endpoints (`localhost:11434`); non-local URLs are refused. Transcription is local Python (faster-whisper; model weights download from Hugging Face on first use unless `WHISPER_LOCAL_FILES_ONLY` is set — no audio is sent). Add an automated test asserting no outbound external HTTP calls occur during inference or report generation. Documented exceptions: Obsidian Sync / Tailscale coordination, optional iOS dictation/iCloud fallbacks (warned against in `companions/ios_shortcuts.md`).
+- **Local inference:** All LLM, vision, and embedding calls must hit local endpoints (`localhost:11434`); non-local URLs are refused. Transcription is local Python (faster-whisper; model weights download from Hugging Face on first use unless `WHISPER_LOCAL_FILES_ONLY` is set — no audio is sent). An automated test asserts no outbound external HTTP calls occur during inference or report generation. Documented exceptions: Obsidian Sync / Tailscale coordination, optional iOS dictation/iCloud fallbacks (warned against in `companions/ios_shortcuts.md`), and the bounded research-URL fetch at ingest (Module 5; disable with `HEALTHVAULT_RESEARCH_FETCH=0`). "Local-first" therefore means inference and storage are local, not that the Hub makes zero outbound calls ever.
 - **Authenticated API + vault out of git:** `HEALTHVAULT_TOKEN` required for non-loopback access; real vault lives outside the repo (`VAULT_PATH`), in-repo skeleton content git-ignored.
 - **Clinical guardrails in code:** allowlisted terminology only (diagnoses dropped/flagged), patient-entered severity, sanitized report narrative, current medications + allergies always rendered.
 - **Non-Diagnostic Framing:** All clinical terminology suggestions (ICD-10 / SNOMED / CPT-style framing) must be labeled clearly as "Patient-Reported Symptom Summary & Clinical Terminology Reference"—bridging communication without claiming a formal medical diagnosis.
-- **Offline Exam-Room Guarantee:** Every generated Provider Update Report must be saved as both a static `.md` file and a print-ready `.pdf` (via WeasyPrint or Playwright) inside `06_Reports/` so Obsidian Sync pushes it to the iPad before the appointment.
+- **Offline Exam-Room Guarantee:** Every generated Provider Update Report must be saved as both a static `.md` file and a print-ready `.pdf` (via WeasyPrint or Playwright) inside `06_Reports/` so Obsidian Sync pushes it to the iPad before the appointment. That file pair is the offline guarantee; the web Exam Room view itself needs the Hub reachable over Tailscale unless/until an offline web cache is verified.
 
 ## 5. Step-by-Step Build Milestones for the Agent
 

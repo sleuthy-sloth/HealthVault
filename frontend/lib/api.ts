@@ -123,6 +123,18 @@ export function apiUpload<T>(path: string, form: FormData, timeoutMs = 300000): 
   return request<T>(path, { method: "POST", body: form }, timeoutMs);
 }
 
+export function apiPatch<T>(path: string, body?: unknown, timeoutMs = 60000): Promise<T> {
+  return request<T>(
+    path,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    },
+    timeoutMs,
+  );
+}
+
 /**
  * Fetch a binary Hub resource (photo, report PDF) with the token header and
  * return an object URL for <img>/<a>. Plain <img src=".../api/media"> cannot

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Path as PathParam
 
 from ..config import Settings, get_settings
 from ..models.schemas import GraphRebuildRequest
@@ -34,7 +35,7 @@ def graph_route(settings: Settings = Depends(get_settings)) -> dict:
 
 
 @router.get("/node/{node_id}")
-def node_route(node_id: str, settings: Settings = Depends(get_settings)) -> dict:
+def node_route(node_id: str = PathParam(..., max_length=200), settings: Settings = Depends(get_settings)) -> dict:
     conn = connect(settings.graph_db)
     try:
         init_db(conn)
