@@ -1,9 +1,9 @@
 # SPEC: Local-First Personal Health Knowledge & Advocacy System
 
-> Project: **HealthVault** — a 100% local, privacy-preserving Personal Health Knowledge Graph, Symptom Tracker, and Clinical Advocacy System.
+> Project: **HealthVault** — a local-first, privacy-preserving Personal Health Knowledge Graph, Symptom Tracker, and Clinical Advocacy System.
 
 ## 1. Objective & Scope
-Build a 100% local, privacy-preserving Personal Health Knowledge Graph, Symptom Tracker, and Clinical Advocacy System. The system consolidates scattered medical research, symptom logs, body/symptom photos, and medication changelogs into an Obsidian vault, connects them via a local AI-powered interactive mind map, and generates offline-ready Provider Update Reports with clinical terminology mapping and appointment advocacy scripts.
+Build a local-first, privacy-preserving Personal Health Knowledge Graph, Symptom Tracker, and Clinical Advocacy System. The system consolidates scattered medical research, symptom logs, body/symptom photos, and medication changelogs into an Obsidian vault, connects them via a local AI-powered interactive mind map, and generates offline-ready Provider Update Reports with clinical terminology mapping and appointment advocacy scripts.
 
 ### Target Hardware & Network Topology (Hub & Spoke)
 - **Windows Gaming Laptop (Hub / Local AI Server):** Runs WSL2 + Docker (or native Python/Node), Ollama (GPU-accelerated local LLMs, vision, and Whisper), FastAPI backend, LanceDB vector store, and the local web UI.
@@ -95,7 +95,7 @@ changelog:
     - Semantic links: High cosine-similarity matches between a symptom note and a research article (with an AI-generated 1-sentence "Why this is relevant" edge label so she never has to re-read whole articles to remember why she saved them).
 
 ### Module 3: FastAPI Backend (`backend/app/main.py`)
-Expose the following endpoints bound to `0.0.0.0:8000` (restricted via Windows Firewall to Tailscale interface + localhost only):
+Expose the following endpoints bound to `127.0.0.1:8000`, reached from other devices via `tailscale serve 8000`. Every `/api/*` request requires the `HEALTHVAULT_TOKEN` shared secret (`X-HealthVault-Token` header or Bearer); with no token configured the API accepts loopback clients only. Never bind `0.0.0.0`:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -136,7 +136,9 @@ Expose the following endpoints bound to `0.0.0.0:8000` (restricted via Windows F
    - Optional read-only ICS / CalDAV parser that detects appointments matching provider names in `05_Providers/` and automatically updates `last_visit` and `next_visit` dates.
 
 ## 4. Clinical Framing & Safety Guardrails
-- **Zero Cloud PHI Leakage:** All LLM, vision, embedding, and transcription calls must hit local endpoints (`localhost:11434` / local Python). Add an automated test asserting no outbound external HTTP calls occur during inference or report generation.
+- **Local inference:** All LLM, vision, and embedding calls must hit local endpoints (`localhost:11434`); non-local URLs are refused. Transcription is local Python (faster-whisper; model weights download from Hugging Face on first use unless `WHISPER_LOCAL_FILES_ONLY` is set — no audio is sent). Add an automated test asserting no outbound external HTTP calls occur during inference or report generation. Documented exceptions: Obsidian Sync / Tailscale coordination, optional iOS dictation/iCloud fallbacks (warned against in `companions/ios_shortcuts.md`).
+- **Authenticated API + vault out of git:** `HEALTHVAULT_TOKEN` required for non-loopback access; real vault lives outside the repo (`VAULT_PATH`), in-repo skeleton content git-ignored.
+- **Clinical guardrails in code:** allowlisted terminology only (diagnoses dropped/flagged), patient-entered severity, sanitized report narrative, current medications + allergies always rendered.
 - **Non-Diagnostic Framing:** All clinical terminology suggestions (ICD-10 / SNOMED / CPT-style framing) must be labeled clearly as "Patient-Reported Symptom Summary & Clinical Terminology Reference"—bridging communication without claiming a formal medical diagnosis.
 - **Offline Exam-Room Guarantee:** Every generated Provider Update Report must be saved as both a static `.md` file and a print-ready `.pdf` (via WeasyPrint or Playwright) inside `06_Reports/` so Obsidian Sync pushes it to the iPad before the appointment.
 
@@ -165,7 +167,7 @@ Implement the MacBook research browser daemon (Firefox `places.sqlite` / Chromiu
 **Verify:** pytest covers browser-history delta extraction against a fake SQLite fixture and Notion CSV→Markdown conversion producing valid `02_Medications/` notes; docs lint checks shortcuts/launchd docs exist and reference the Tailscale Hub URL pattern.
 
 ### M6 — Guardrails, Offline Guarantee & Hardening
-Add zero-cloud automated tests (transport-level assertion that every request made during inference/report generation targets a local host), offline report tests (`.md` always, `.pdf` when WeasyPrint exists), full end-to-end API + guardrail suite, setup/troubleshooting docs, and confirm all CI jobs are green.
+Add local-inference automated tests (transport-level assertion that every request made during inference/report generation targets a local host), offline report tests (`.md` always, `.pdf` when WeasyPrint exists), full end-to-end API + guardrail suite, setup/troubleshooting docs, and confirm all CI jobs are green.
 **Verify:** entire pytest suite passes (including the no-cloud guard and the exam-room offline report test); frontend build passes; README/SETUP contain the Tailscale + localhost firewall guidance and the explicit "patient-reported summary, not a diagnosis" framing.
 
 ## 6. Non-Goals

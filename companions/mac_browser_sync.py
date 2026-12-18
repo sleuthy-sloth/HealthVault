@@ -7,10 +7,17 @@ lock errors, extracts URLs visited since the last run, and POSTs them to the Win
 Hub's /api/ingest/research endpoint over Tailscale.
 
 Standard library only — no third-party dependencies.
+
+Privacy guard: the Hub URL must be loopback, a private/LAN address, a
+Tailscale CGNAT address (100.64.0.0/10), or a *.ts.net tailnet hostname.
+Anything else is refused (browsing history must not leak to a public
+endpoint because of a typo) unless --allow-remote is passed explicitly.
+Set HEALTHVAULT_TOKEN (or --token) to authenticate to the Hub.
 """
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import shutil
@@ -21,6 +28,7 @@ import time
 from pathlib import Path
 from urllib import error as urlerror
 from urllib import request as urlrequest
+from urllib.parse import urlparse
 
 CHROMIUM_EPOCH_OFFSET = 11644473600  # seconds between 1601-01-01 and 1970-01-01
 
@@ -164,16 +172,63 @@ def extract_urls(db_path: Path, browser: str, since_unix: float, limit: int = 50
     return deduped
 
 
-def post_urls(hub_url: str, items: list[dict], timeout: float = 30.0) -> dict:
+
+_TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def is_local_hub_url(url: str) -> bool:
+    """True for loopback / private / link-local / Tailscale hub URLs only.
+
+    Hostnames are rejected (DNS could resolve anywhere) except localhost
+    and *.ts.net (Tailscale Serve names, resolved inside the tailnet).
+    """
+    parsed = urlparse(url or "")
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").strip().strip("[]").lower()
+    if host in {"localhost", "host.docker.internal"} or host.endswith(".ts.net"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_private or ip.is_link_local:
+        return True
+    return isinstance(ip, ipaddress.IPv4Address) and ip in _TAILSCALE_CGNAT
+
+
+def assert_local_hub_url(url: str, *, allow_remote: bool = False) -> None:
+    if allow_remote:
+        return
+    if not is_local_hub_url(url):
+        raise ValueError(
+            f"Refusing to send browsing history to non-local Hub URL: {url!r}. "
+            "Use the Hub's loopback, LAN, or Tailscale address (100.64.0.0/10 "
+            "or *.ts.net), or pass --allow-remote if you really mean it."
+        )
+
+
+def post_urls(
+    hub_url: str,
+    items: list[dict],
+    timeout: float = 30.0,
+    *,
+    token: str | None = None,
+    allow_remote: bool = False,
+) -> dict:
+    assert_local_hub_url(hub_url, allow_remote=allow_remote)
     payload = {
         "sources": [{"url": i["url"], "title": i.get("title") or i["url"]} for i in items],
         "source": "mac-browser",
     }
     body = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-HealthVault-Token"] = token
     req = urlrequest.Request(
         hub_url.rstrip("/") + "/api/ingest/research",
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     with urlrequest.urlopen(req, timeout=timeout) as resp:
@@ -207,6 +262,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=24.0,
         help="When no state exists yet, only send URLs visited in the last N hours (default 24).",
     )
+    parser.add_argument(
+        "--token",
+        default=os.environ.get("HEALTHVAULT_TOKEN", ""),
+        help="HealthVault Hub token (or set HEALTHVAULT_TOKEN). Required when the Hub has a token configured.",
+    )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow posting browsing history to a non-local/non-tailnet Hub URL. Off by default; think twice.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print URLs without posting or updating state.")
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args(argv)
@@ -218,7 +283,14 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: --profile-dir (or BROWSER_PROFILE_DIR) is required.", file=sys.stderr)
         return 2
 
-    browser = "firefox" if args.browser == "chrome" else args.browser
+    # Validate the Hub URL before reading any history.
+    try:
+        assert_local_hub_url(args.hub, allow_remote=args.allow_remote)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    browser = args.browser  # "chrome" is a Chromium profile, handled downstream
     try:
         db_path, kind = find_history_db(Path(args.profile_dir), browser)
     except FileNotFoundError as exc:
@@ -255,7 +327,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        result = post_urls(args.hub, items)
+        result = post_urls(
+            args.hub, items, token=args.token or None, allow_remote=args.allow_remote
+        )
     except (urlerror.URLError, TimeoutError, OSError, ValueError) as exc:
         print(f"ERROR: could not reach Hub at {args.hub}: {exc}", file=sys.stderr)
         return 1

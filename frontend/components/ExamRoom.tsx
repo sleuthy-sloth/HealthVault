@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import ReactMarkdown from "react-markdown";
-import { API_BASE, apiGet, errorMessage } from "@/lib/api";
+import SafeMarkdown from "@/components/SafeMarkdown";
+import { apiBlobUrl, apiGet, errorMessage } from "@/lib/api";
 import type { ReportContent } from "@/lib/types";
 
 export default function ExamRoom() {
@@ -47,9 +47,20 @@ export default function ExamRoom() {
     return { questions: q ? q[1].trim() : "", script: s ? s[1].trim() : "" };
   }, [content]);
 
-  const pdfUrl = content?.pdf_path
-    ? `${API_BASE}/api/reports/pdf?path=${encodeURIComponent(content.pdf_path)}`
+  const pdfPath = content?.pdf_path
+    ? `/api/reports/pdf?path=${encodeURIComponent(content.pdf_path)}`
     : null;
+
+  const openPdf = async () => {
+    if (!pdfPath) return;
+    try {
+      // Fetch with the token header; a plain <a href> cannot attach it.
+      const url = await apiBlobUrl(pdfPath);
+      window.open(url, "_blank", "noreferrer");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -61,15 +72,14 @@ export default function ExamRoom() {
           ← Reports
         </Link>
         <h1 className="mr-auto text-xl font-bold tracking-tight">Exam Room Mode</h1>
-        {pdfUrl ? (
-          <a
-            href={pdfUrl}
-            target="_blank"
-            rel="noreferrer"
+        {pdfPath ? (
+          <button
+            type="button"
+            onClick={() => void openPdf()}
             className="inline-flex min-h-11 items-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50"
           >
             Open PDF
-          </a>
+          </button>
         ) : null}
         <button
           type="button"
@@ -94,7 +104,7 @@ export default function ExamRoom() {
       {content ? (
         <>
           <article className="prose-report mx-auto max-w-3xl rounded-2xl border border-slate-300 bg-white p-5 sm:p-8">
-            <ReactMarkdown>{content.markdown}</ReactMarkdown>
+            <SafeMarkdown>{content.markdown}</SafeMarkdown>
             {!content.markdown.toLowerCase().includes("not a medical diagnosis") ? (
               <p className="mt-4 border-t border-slate-200 pt-3 text-xs text-slate-500">
                 Patient-Reported Symptom Summary &amp; Clinical Terminology Reference — not a medical diagnosis.
@@ -119,14 +129,14 @@ export default function ExamRoom() {
                   <section>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">Read this aloud</h3>
                     <div className="mt-1.5 rounded-xl border border-slate-900 bg-slate-50 p-3">
-                      <ReactMarkdown>{snippets.script}</ReactMarkdown>
+                      <SafeMarkdown>{snippets.script}</SafeMarkdown>
                     </div>
                   </section>
                 ) : null}
                 {snippets.questions ? (
                   <section>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">Questions</h3>
-                    <ReactMarkdown>{snippets.questions}</ReactMarkdown>
+                    <SafeMarkdown>{snippets.questions}</SafeMarkdown>
                   </section>
                 ) : null}
                 {!snippets.script && !snippets.questions ? (

@@ -5,7 +5,8 @@ name: ""
 specialty: ""
 last_visit:
 next_visit:
-focus_areas: []
+focus_areas: [] # body systems/keywords; reports show matching symptoms + a count of the rest
+allergies: [] # e.g. [penicillin]; rendered in every report
 ---
 
 ## Appointment notes

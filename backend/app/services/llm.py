@@ -1,4 +1,4 @@
-"""Local Ollama client with a hard zero-cloud guard."""
+"""Local Ollama client with a hard local-host guard."""
 from __future__ import annotations
 
 import base64

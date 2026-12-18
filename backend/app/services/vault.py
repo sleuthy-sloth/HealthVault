@@ -160,11 +160,19 @@ def write_symptom(
     filename = f"{when.strftime('%Y-%m-%d-%H%M')}-{slug}.md"
     path = unique_path(vault / SYMPTOMS_DIR / filename)
 
+    # Severity is patient-entered only (parsed from their words upstream);
+    # clamp any manually supplied value to the 1-10 scale.
+    raw_severity = severity if severity is not None else clinical.get("severity")
+    if isinstance(raw_severity, bool) or not isinstance(raw_severity, (int, float)):
+        clamped_severity = None
+    else:
+        clamped_severity = max(1, min(10, int(round(raw_severity))))
+
     meta: dict[str, Any] = {
         "id": new_id("sym"),
         "type": "symptom",
         "date": when,
-        "severity": severity if severity is not None else clinical.get("severity"),
+        "severity": clamped_severity,
         "body_systems": clinical.get("body_systems") or [],
         "raw_description": raw_text,
         "clinical_terms": clinical.get("clinical_terms") or [],
@@ -175,6 +183,11 @@ def write_symptom(
     }
     if source:
         meta["source"] = source
+    dropped = clinical.get("dropped_terms") or []
+    if dropped:
+        # LLM terms that were not on the allowlist (possibly diagnostic):
+        # dropped from clinical_terms, flagged here for review.
+        meta["unverified_terms_dropped"] = list(dropped)
     body_md = body.strip() or (
         f"## Raw description\n\n{raw_text}\n\n"
         "> Patient-reported symptom summary & clinical terminology reference — not a diagnosis.\n"

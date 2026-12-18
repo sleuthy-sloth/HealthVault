@@ -1,7 +1,15 @@
-"""GET /api/health — Hub, vault, index, and Ollama status."""
+"""GET /api/health — Hub, vault, index, and Ollama status.
+
+Authenticated like every /api/* route (token, or loopback-only when no
+token is configured). Deliberately does not report the vault filesystem
+path. ``local_only`` is computed from the configured inference host, not
+hardcoded: it is True only when Ollama points at a local/private/Tailscale
+host (the client also refuses non-local URLs outright).
+"""
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Request
 
@@ -36,9 +44,10 @@ def health(request: Request, settings: Settings = Depends(get_settings)) -> dict
     except Exception:
         pass
 
+    ollama_local = is_local_host(urlparse(settings.ollama_base_url).hostname)
     ollama: dict = {
         "url": settings.ollama_base_url,
-        "local_host": is_local_host(settings.ollama_base_url.split("://", 1)[-1].split("/")[0].rsplit(":", 1)[0]),
+        "local_host": ollama_local,
         "available": False,
         "models": {
             "llm": settings.llm_model,
@@ -64,8 +73,15 @@ def health(request: Request, settings: Settings = Depends(get_settings)) -> dict
     watcher = getattr(request.app.state, "watcher", None)
     return {
         "status": "ok" if vault_ok and not missing_dirs else "degraded",
-        "local_only": True,
-        "vault": {"path": str(vault), "exists": vault_ok, "missing_dirs": missing_dirs},
+        # Computed, not asserted: inference is local only if the configured
+        # Ollama host is local. (Sync services such as Obsidian Sync /
+        # Tailscale are separate, documented exceptions — see README.)
+        "local_only": ollama_local,
+        "auth": {
+            "token_configured": settings.auth_token is not None,
+            "mode": "token" if settings.auth_token else "loopback-only",
+        },
+        "vault": {"exists": vault_ok, "missing_dirs": missing_dirs},
         "graph": graph,
         "vectors": vectors,
         "ollama": ollama,

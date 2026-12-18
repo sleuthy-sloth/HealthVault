@@ -36,6 +36,19 @@ def is_local_host(host: str | None) -> bool:
     return isinstance(ip, ipaddress.IPv4Address) and ip in _TAILSCALE_CGNAT
 
 
+def is_loopback_host(host: str | None) -> bool:
+    """True only for loopback clients (127.0.0.0/8, ::1, 'localhost')."""
+    if not host:
+        return False
+    h = host.strip().strip("[]").lower()
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
 def assert_local_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
@@ -63,6 +76,36 @@ class Settings(BaseSettings):
     api_port: int = 8000
     calendar_ics: Path | None = None
     watcher_enabled: bool = True
+
+    # Shared-secret token for the Hub API (env HEALTHVAULT_TOKEN).
+    # When set, every /api/* request must present it (X-HealthVault-Token
+    # header or Authorization: Bearer). When unset, only loopback clients
+    # are allowed — which means `tailscale serve` (proxied from loopback)
+    # would bypass that check, so ALWAYS set a token before exposing the
+    # Hub beyond this machine. Generate one with e.g.
+    #   python -c "import secrets; print(secrets.token_urlsafe(32))"
+    healthvault_token: str | None = None
+
+    # Comma-separated exact CORS origins for the frontend
+    # (env CORS_ORIGINS). Loopback + Tailscale CGNAT origins are also
+    # allowed by regex in main.py; credentials are never allowed.
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    # faster-whisper: by default the model is downloaded from Hugging Face
+    # on first use (no PHI leaves, but it is a network call). Pre-download
+    # the model, then set WHISPER_LOCAL_FILES_ONLY=true (and optionally
+    # WHISPER_MODEL_PATH to a local model directory) for fully offline use.
+    whisper_local_files_only: bool = False
+    whisper_model_path: Path | None = None
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def auth_token(self) -> str | None:
+        token = (self.healthvault_token or "").strip()
+        return token or None
 
     def _resolve(self, p: Path) -> Path:
         p = Path(p).expanduser()

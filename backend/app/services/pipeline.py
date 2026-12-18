@@ -55,8 +55,12 @@ def _index_note(settings: Settings, note_id: str, text: str, client: Any | None,
         pass
 
 
-def _extract(raw: str, client: Any | None) -> dict:
-    return terminology.extract_clinical_terms(raw, llm=client if _available(client) else None)
+def _extract(settings: Settings, raw: str, client: Any | None) -> dict:
+    # Merge any extra allowlist rows from the vault's clinical_terms.md.
+    extra = terminology.load_term_allowlist(settings.vault / v.SYSTEM_DIR / "clinical_terms.md")
+    return terminology.extract_clinical_terms(
+        raw, llm=client if _available(client) else None, extra_terms=extra
+    )
 
 
 def _copy_to_media(settings: Settings, source: Path, prefix: str = "") -> tuple[Path, str]:
@@ -72,7 +76,7 @@ def ingest_text(settings: Settings, text: str, *, llm: Any | None = None) -> dic
     if not raw:
         raise ValueError("text is required")
     client = _client_or_none(settings, llm)
-    clinical = _extract(raw, client)
+    clinical = _extract(settings, raw, client)
     path, meta = v.write_symptom(settings.vault, raw, clinical, source="text")
     _index_note(
         settings,
@@ -90,6 +94,7 @@ def ingest_text(settings: Settings, text: str, *, llm: Any | None = None) -> dic
         "clinical_terms": meta.get("clinical_terms"),
         "summary": clinical.get("summary"),
         "clinical_source": clinical.get("source"),
+        "dropped_terms": clinical.get("dropped_terms") or [],
         "disclaimer": terminology.DISCLAIMER,
     }
 
@@ -107,7 +112,7 @@ def ingest_voice(
     transcript = transcribe(source, settings)
     raw = transcript + (f"\n\nPatient note: {note.strip()}" if (note or "").strip() else "")
     client = _client_or_none(settings, llm)
-    clinical = _extract(raw, client)
+    clinical = _extract(settings, raw, client)
 
     media_path, media_rel = _copy_to_media(settings, source, prefix="voice-")
     body = (
@@ -143,6 +148,7 @@ def ingest_voice(
         "clinical_terms": meta.get("clinical_terms"),
         "summary": clinical.get("summary"),
         "clinical_source": clinical.get("source"),
+        "dropped_terms": clinical.get("dropped_terms") or [],
         "disclaimer": terminology.DISCLAIMER,
     }
 
@@ -175,7 +181,7 @@ def ingest_photo(
         description = (note or "").strip() or f"Photo saved: {source.name}"
 
     raw = description + (f"\n\nPatient note: {note.strip()}" if (note or "").strip() else "")
-    clinical = _extract(raw, client)
+    clinical = _extract(settings, raw, client)
 
     body = (
         f"![[{media_rel}]]\n\n"
@@ -210,6 +216,7 @@ def ingest_photo(
         "clinical_terms": meta.get("clinical_terms"),
         "summary": clinical.get("summary"),
         "clinical_source": clinical.get("source"),
+        "dropped_terms": clinical.get("dropped_terms") or [],
         "disclaimer": terminology.DISCLAIMER,
     }
 

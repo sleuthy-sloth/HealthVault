@@ -5,6 +5,7 @@ name: ""
 dosage: ""
 frequency: ""
 status: active # active | paused | discontinued
+allergies: [] # optional; rendered in reports
 started: "{{date:YYYY-MM-DD}}"
 changelog:
   - date: "{{date:YYYY-MM-DD}}"

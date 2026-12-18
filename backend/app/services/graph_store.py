@@ -301,8 +301,10 @@ def rebuild_graph(
         if when is None:
             continue
         for change_when, med_id, change in med_changes:
-            if abs(when - change_when) <= window:
-                label = f"Reported within 72h of medication change on {change_when:%Y-%m-%d} ({change})"
+            # After only: a symptom logged before the change cannot have
+            # followed it, and linking it would imply a false sequence.
+            if timedelta(0) <= when - change_when <= window:
+                label = f"Reported within 72h after medication change on {change_when:%Y-%m-%d} ({change})"
                 if add(node["id"], med_id, "temporal", label):
                     stats["temporal"] += 1
 

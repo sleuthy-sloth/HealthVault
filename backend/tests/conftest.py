@@ -24,6 +24,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
     monkeypatch.setenv("WATCHER_ENABLED", "false")
     monkeypatch.delenv("CALENDAR_ICS", raising=False)
+    monkeypatch.delenv("HEALTHVAULT_TOKEN", raising=False)
 
     from app.config import get_settings
     from app.services.vault import ensure_vault
@@ -38,7 +39,9 @@ def api_client(settings):
     from fastapi.testclient import TestClient
     from app.main import create_app
 
-    with TestClient(create_app()) as client:
+    # Loopback client host: with no HEALTHVAULT_TOKEN set the API is
+    # loopback-only, matching local development.
+    with TestClient(create_app(), client=("127.0.0.1", 50000)) as client:
         yield client
 
 

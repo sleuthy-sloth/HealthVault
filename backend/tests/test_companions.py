@@ -112,7 +112,7 @@ def test_main_posts_and_saves_state(tmp_path, browser_sync):
     state = tmp_path / "state.json"
     posted = []
 
-    def fake_post(hub, items):
+    def fake_post(hub, items, **kwargs):
         posted.append((hub, list(items)))
         return {"created": [{"url": i["url"]} for i in items], "skipped": []}
 
@@ -139,7 +139,7 @@ def test_dry_run_does_not_post_or_save_state(tmp_path, browser_sync):
     _make_firefox_db(profile / "places.sqlite")
     state = tmp_path / "state.json"
     posted = []
-    browser_sync.post_urls = lambda hub, items: posted.append(items) or {"created": []}
+    browser_sync.post_urls = lambda hub, items, **kwargs: posted.append(items) or {"created": []}
 
     rc = browser_sync.main(
         [

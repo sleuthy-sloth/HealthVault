@@ -10,7 +10,7 @@ from typing import Any
 
 from ..config import Settings
 from .llm import LLMUnavailable, load_prompt
-from .terminology import DISCLAIMER
+from .terminology import DISCLAIMER, clamp_severity
 from .vault import (
     MEDIA_DIR,
     MEDS_DIR,
@@ -114,10 +114,13 @@ def gather_report_data(settings: Settings, provider_meta: dict) -> dict[str, Any
     since_iso = last_visit.date().isoformat() if last_visit else None
 
     # --- Symptoms since last visit ---------------------------------------
+    # Future-dated notes (beyond today) are excluded: they cannot be
+    # patient-reported history yet and would distort the trend.
+    end_of_today = dt.datetime.combine(dt.date.today(), dt.time.max)
     symptoms: list[dict[str, Any]] = []
     for path, meta, _body in iter_notes(vault, SYMPTOMS_DIR):
         when = parse_datetime(meta.get("date"))
-        if when is None:
+        if when is None or when > end_of_today:
             continue
         if last_visit is not None and when < last_visit:
             continue
@@ -125,7 +128,8 @@ def gather_report_data(settings: Settings, provider_meta: dict) -> dict[str, Any
             {
                 "id": str(meta.get("id") or path.stem),
                 "date": when,
-                "severity": meta.get("severity") if isinstance(meta.get("severity"), (int, float)) else None,
+                # Patient-entered severity, clamped to the 1-10 scale.
+                "severity": clamp_severity(meta.get("severity")),
                 "raw_description": str(meta.get("raw_description") or "").strip(),
                 "clinical_terms": meta.get("clinical_terms") or [],
                 "body_systems": meta.get("body_systems") or [],
@@ -136,16 +140,51 @@ def gather_report_data(settings: Settings, provider_meta: dict) -> dict[str, Any
         )
     symptoms.sort(key=lambda s: s["date"])
 
+    # --- Provider focus areas ---------------------------------------------
+    # If the provider note lists focus_areas (body systems or keywords),
+    # the report includes only matching symptom notes, and says how many
+    # were left out — less noise and less over-disclosure, but never a
+    # silent omission. Medication changes/current meds are always shown.
+    focus_areas = [
+        str(f).strip().lower()
+        for f in (provider_meta.get("focus_areas") or [])
+        if str(f).strip()
+    ]
+    symptoms_total = len(symptoms)
+    if focus_areas:
+        def _in_focus(sym: dict[str, Any]) -> bool:
+            systems = {str(s).lower() for s in sym.get("body_systems") or []}
+            if systems & set(focus_areas):
+                return True
+            haystack = " ".join(
+                [sym.get("raw_description") or ""]
+                + [str(t.get("term") or "") for t in sym.get("clinical_terms") or [] if isinstance(t, dict)]
+            ).lower()
+            return any(f in haystack for f in focus_areas if f != "medications")
+
+        symptoms = [s for s in symptoms if _in_focus(s)]
+
     # --- Medication changes since last visit ------------------------------
     med_changes: list[dict[str, Any]] = []
     meds: list[dict[str, Any]] = []
+    allergies: list[str] = []
+
+    def _add_allergies(raw: Any) -> None:
+        values = raw if isinstance(raw, list) else [raw] if raw else []
+        for value in values:
+            text = str(value).strip()
+            if text and text.lower() not in {a.lower() for a in allergies}:
+                allergies.append(text)
+
+    _add_allergies(provider_meta.get("allergies"))
     for path, meta, _body in iter_notes(vault, MEDS_DIR):
+        _add_allergies(meta.get("allergies") or meta.get("allergy"))
         med = {
             "id": str(meta.get("id") or path.stem),
             "name": str(meta.get("name") or path.stem),
             "dosage": str(meta.get("dosage") or ""),
             "frequency": str(meta.get("frequency") or ""),
-            "status": str(meta.get("status") or ""),
+            "status": str(meta.get("status") or "").strip().lower(),
             "started": _iso(meta.get("started")),
         }
         started = parse_datetime(meta.get("started"))
@@ -159,8 +198,8 @@ def gather_report_data(settings: Settings, provider_meta: dict) -> dict[str, Any
                     "path": _rel(vault, path),
                 }
             )
-        if med["status"] in {"active", "paused", "discontinued"}:
-            meds.append(med)
+        # Keep every medication note; rendering splits current vs discontinued.
+        meds.append(med)
         for entry in meta.get("changelog") or []:
             if not isinstance(entry, dict):
                 continue
@@ -240,8 +279,11 @@ def gather_report_data(settings: Settings, provider_meta: dict) -> dict[str, Any
             for s in symptoms
         ],
         "severity_trend": _severity_trend(symptoms),
+        "symptoms_total_since_visit": symptoms_total,
+        "focus_areas_applied": focus_areas,
         "medication_changes": med_changes,
         "medications": meds,
+        "allergies": allergies,
         "research": research_out,
         "media": media_out,
     }
@@ -315,17 +357,54 @@ def _fallback_patterns(data: dict[str, Any]) -> list[str]:
         parsed = parse_datetime(c.get("date"))
         if parsed:
             change_dates.append(parsed)
+    # Only symptoms logged AFTER a change count; a symptom before the
+    # change cannot have followed it and must not imply a link.
     near = 0
     for sym in symptoms:
         when = parse_datetime(sym.get("date"))
-        if when and any(abs(when - cd) <= dt.timedelta(hours=72) for cd in change_dates):
+        if when and any(dt.timedelta(0) <= when - cd <= dt.timedelta(hours=72) for cd in change_dates):
             near += 1
     if near:
         patterns.append(
-            f"{near} of {len(symptoms)} symptom note(s) were logged within 72 hours of a medication change; "
-            "the timing is noted for discussion (not a diagnosis)."
+            f"{near} of {len(symptoms)} symptom note(s) were logged in the 72 hours after a medication change; "
+            "the timing is noted for discussion (not a diagnosis, and timing alone does not show a cause)."
         )
     return patterns[:3]
+
+
+# --- LLM narrative guardrails ---------------------------------------------
+# The model drafts overview/questions/patterns, but the text is sanitized
+# before it can enter a clinical document: Markdown/HTML injection is
+# stripped, lengths are capped, and diagnostic or treatment-directing
+# phrasing discards the whole narrative in favour of deterministic text.
+
+_BANNED_NARRATIVE = [
+    re.compile(r"\byou have\b", re.I),
+    re.compile(r"\bdiagnos\w*\b", re.I),
+    re.compile(r"\bconsistent with\b", re.I),
+    re.compile(r"\bcaused by\b", re.I),
+    re.compile(r"\byou should (take|start|stop|increase|decrease|avoid)\b", re.I),
+    re.compile(r"\b(start|stop|increase|decrease) (taking|your|the) \w+", re.I),
+    re.compile(r"\bprescrib\w*\b", re.I),
+    re.compile(r"\brecommend\w* (starting|stopping|taking|increasing|decreasing)\b", re.I),
+    re.compile(r"\btreatment (is|would be|should)\b", re.I),
+]
+
+
+def _sanitize_narrative_text(text: str, limit: int) -> str:
+    out = str(text or "")
+    out = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", out)  # images
+    out = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", out)  # links -> link text
+    out = re.sub(r"<[^>]+>", "", out)  # raw HTML
+    out = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", out)  # headings
+    out = re.sub(r"(?m)^\s*>\s?", "", out)  # blockquotes
+    out = out.replace("**", "").replace("__", "").replace("`", "")
+    out = re.sub(r"\s+", " ", out).strip()
+    return out[:limit].rstrip()
+
+
+def _narrative_is_safe(texts: list[str]) -> bool:
+    return not any(p.search(t) for t in texts for p in _BANNED_NARRATIVE)
 
 
 def _llm_narrative(data: dict[str, Any], llm: Any | None) -> dict[str, Any]:
@@ -349,6 +428,10 @@ def _llm_narrative(data: dict[str, Any], llm: Any | None) -> dict[str, Any]:
                 for s in data["symptoms"][-40:]
             ],
             "severity_trend": data["severity_trend"],
+            "current_medications": [
+                m for m in data.get("medications") or [] if m.get("status") != "discontinued"
+            ],
+            "allergies": data.get("allergies") or [],
             "medication_changes": data["medication_changes"],
             "research": [
                 {"title": r["title"], "url": r["url"]} for r in data["research"][:15]
@@ -356,9 +439,23 @@ def _llm_narrative(data: dict[str, Any], llm: Any | None) -> dict[str, Any]:
         }
         prompt = load_prompt("report").format(data=json.dumps(slim, default=str, indent=1))
         parsed = llm.chat_json(prompt, system="You output only valid JSON. You never diagnose.")
-        overview = str(parsed.get("overview") or "").strip()
-        questions = [str(q).strip() for q in (parsed.get("questions") or []) if str(q).strip()][:5]
-        patterns = [str(p).strip() for p in (parsed.get("patterns") or []) if str(p).strip()][:3]
+        overview = _sanitize_narrative_text(str(parsed.get("overview") or ""), 600)
+        questions = [
+            _sanitize_narrative_text(str(q), 240)
+            for q in (parsed.get("questions") or [])
+            if str(q).strip()
+        ][:5]
+        patterns = [
+            _sanitize_narrative_text(str(p), 240)
+            for p in (parsed.get("patterns") or [])
+            if str(p).strip()
+        ][:3]
+        questions = [q for q in questions if q]
+        patterns = [p for p in patterns if p]
+        if not _narrative_is_safe([overview, *questions, *patterns]):
+            # Diagnostic/treatment phrasing: discard the whole narrative;
+            # build_markdown falls back to deterministic text.
+            return empty
         return {"overview": overview, "questions": questions, "patterns": patterns}
     except (LLMUnavailable, ValueError, KeyError, TypeError, AttributeError):
         return empty
@@ -402,6 +499,43 @@ def build_markdown(data: dict[str, Any], llm: Any | None = None) -> str:
     lines.append(f"- **Next visit:** {provider.get('next_visit') or 'not recorded'}")
     lines.append(f"- **Report generated:** {data['generated']}")
     lines.append("")
+    lines.append("## Allergies")
+    lines.append("")
+    allergies = data.get("allergies") or []
+    if allergies:
+        for allergy in allergies:
+            lines.append(f"- {_cell(allergy)}")
+    else:
+        lines.append("None recorded in the vault — please confirm at the visit (this is not a statement of no known allergies).")
+    lines.append("")
+    lines.append("## Current medications")
+    lines.append("")
+    medications = data.get("medications") or []
+    current = [m for m in medications if m.get("status") != "discontinued"]
+    discontinued = [m for m in medications if m.get("status") == "discontinued"]
+    if current:
+        lines.append("| Medication | Dosage | Frequency | Status | Started |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for m in current:
+            lines.append(
+                f"| {_cell(m.get('name'))} | {_cell(m.get('dosage') or '—')} | "
+                f"{_cell(m.get('frequency') or '—')} | {_cell(m.get('status') or 'active')} | "
+                f"{_cell(m.get('started') or '—')} |"
+            )
+        lines.append("")
+    else:
+        lines.append("No current medications recorded in the vault.")
+        lines.append("")
+    if discontinued:
+        lines.append(
+            "Discontinued (recorded): "
+            + "; ".join(
+                f"{m.get('name')}" + (f" {m.get('dosage')}" if m.get("dosage") else "")
+                for m in discontinued
+            )
+            + "."
+        )
+        lines.append("")
     lines.append("## At a glance")
     lines.append("")
     lines.append(overview)
@@ -414,6 +548,15 @@ def build_markdown(data: dict[str, Any], llm: Any | None = None) -> str:
         lines.append("")
     lines.append("## New or updated symptoms since last visit")
     lines.append("")
+    focus = data.get("focus_areas_applied") or []
+    total = data.get("symptoms_total_since_visit", len(symptoms))
+    if focus and total != len(symptoms):
+        lines.append(
+            f"_Filtered to this provider's focus areas ({', '.join(focus)}): "
+            f"{len(symptoms)} of {total} symptom note(s) since last visit are shown; "
+            f"{total - len(symptoms)} other note(s) are in the full log._"
+        )
+        lines.append("")
     if symptoms:
         lines.append("| Date | Severity | Patient-reported description | Clinical terminology reference |")
         lines.append("| --- | --- | --- | --- |")

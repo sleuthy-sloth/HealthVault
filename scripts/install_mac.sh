@@ -29,7 +29,13 @@ cat > "$STATE_DIR/research-sync.env" <<EOF
 PROFILE_DIR="$PROFILE_DIR"
 HUB_URL="$HUB_URL"
 STATE_FILE="$STATE_DIR/browser_sync_state.json"
+# Set HEALTHVAULT_TOKEN in your shell/launchd environment to the Hub token.
+# The daemon refuses non-local/non-tailnet Hub URLs (see --allow-remote).
 EOF
+if [ -z "${HEALTHVAULT_TOKEN:-}" ]; then
+  echo "NOTE: HEALTHVAULT_TOKEN is not set in this shell. If the Hub has a token"
+  echo "configured, export HEALTHVAULT_TOKEN before running/installing the daemon."
+fi
 
 echo ""
 echo "Test the daemon once (dry run):"

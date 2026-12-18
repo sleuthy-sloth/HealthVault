@@ -1,26 +1,36 @@
 # Apple Shortcuts recipes — iPhone (capture) & iPad (optional)
 
-These shortcuts POST directly to the Windows Hub over Tailscale. They never send health data to a
-cloud service — the request goes only to your Hub's Tailscale IP (or `tailscale serve` HTTPS URL).
+These shortcuts POST directly to the Windows Hub over Tailscale, authenticated with the
+Hub token. The request itself goes only to your Hub (`tailscale serve` HTTPS URL) — but
+read the Dictate/iCloud warnings below: two optional steps *can* send data to Apple.
 
 ## Setup (do once)
 
 1. Install **Tailscale** on the iPhone/iPad, sign in to the same tailnet as the Windows Hub, and leave it on.
-2. On the Hub, make sure port 8000 is reachable from the tailnet. Easiest and most reliable for
-   Shortcuts: run **`tailscale serve 8000`** on Windows and use the HTTPS URL it prints
-   (`https://<your-hub>.<tailnet>.ts.net`). Otherwise use `http://100.x.y.z:8000` (your Hub's
-   Tailscale IP, from `tailscale ip -4`) with `uvicorn app.main:app --host 0.0.0.0 --port 8000` and
-   the firewall rule limited to `100.64.0.0/10` (see `docs/SETUP.md`).
-3. In Safari, open `https://<your-hub>.../api/health` (or the http URL) once to confirm the Hub is
-   reachable from the phone. If `http://` is blocked by an app, use the `tailscale serve` HTTPS URL.
-4. Replace `{{HUB}}` below with that base URL (no trailing slash).
+2. On the Hub: set **`HEALTHVAULT_TOKEN`** in `.env`, keep uvicorn bound to `127.0.0.1`,
+   and run **`tailscale serve 8000`** on Windows. Use the HTTPS URL it prints
+   (`https://<your-hub>.<tailnet>.ts.net`). Do not bind `0.0.0.0` — Tailscale is a
+   network boundary, not authorization; the token is. (`tailscale serve` proxies from
+   loopback, which is exactly why the token is mandatory.)
+3. Replace `{{HUB}}` below with that base URL (no trailing slash), and `{{TOKEN}}` with
+   your `HEALTHVAULT_TOKEN` value. Every **Get Contents of URL** action below needs a
+   header: tap **Headers** → add `X-HealthVault-Token` = `{{TOKEN}}`. Without it the
+   Hub returns 401 and nothing is saved.
 
+> **Cloud warnings.** (1) **Dictate Text / Siri dictation may send your voice to Apple**
+> for transcription unless on-device dictation is available and enabled for your
+> language/device. The voice shortcut does not need it — Record Audio + Whisper on the
+> Hub transcribes locally. Skip Dictate Text, or type the note instead.
+> (2) **iCloud Drive fallback = PHI in iCloud.** Saving the offline fallback into
+> `iCloud Drive → Obsidian → ...` uploads the raw voice memo/photo to Apple. Prefer a
+> vault location that is **On My iPhone** (Obsidian Sync then delivers it E2EE), or
+> accept iCloud knowingly. The destinations below say `Obsidian → HealthVault → 00_Inbox`
+> — point them at the On My iPhone copy if you have one.
+>
 > Fallbacks: when the Hub is offline, the voice/photo shortcuts save the raw file into the vault's
 > `00_Inbox/` folder so the Hub's watcher processes it next time it is running (and Obsidian Sync
-> delivers it to the other devices). That requires the vault to be reachable in the **Files** app
-> (in Obsidian: Settings → Vault → "Store in iCloud", or keep the vault in iCloud Drive / On My iPhone
-> → Obsidian). If your vault is app-private, use the Files app to move the file manually, or keep the
-> Hub online.
+> delivers it to the other devices). That requires the vault to be reachable in the **Files** app.
+> If your vault is app-private, use the Files app to move the file manually, or keep the Hub online.
 
 ---
 
@@ -28,19 +38,20 @@ cloud service — the request goes only to your Hub's Tailscale IP (or `tailscal
 
 1. New shortcut → name it **HealthVault — Log Symptom (Voice)**.
 2. Add **Record Audio** (wait for you to stop; default m4a).
-3. (Optional) Add **Dictate Text** → "Dictate Text" (for extra context; stop on silence).
+3. (Optional, **cloud warning above**) Add **Dictate Text** for extra context — or use **Ask for Input** (typed) to stay local. Whisper on the Hub transcribes the recording itself either way.
 4. Add **Get Contents of URL**:
    - URL: `{{HUB}}/api/ingest/voice`
    - Method: **POST**
+   - Headers: `X-HealthVault-Token` = `{{TOKEN}}`
    - Request Body: **Form**
    - Add field `file`: type **File** → choose the **Recorded Audio** variable.
-   - Add field `note`: type **Text** → choose the **Dictated Text** variable (or leave blank).
+   - Add field `note`: type **Text** → choose the **Dictated Text** / **Provided Input** variable (or leave blank).
    - If your iOS version shows **Show Error**, turn it **off** (so the shortcut can continue to the fallback).
 5. Add **If** → `[Contents of URL]` `[has any value]`:
    - **If** true: **Quick Look** `[Contents of URL]` (shows the structured note summary) or **Show Notification**.
    - **Otherwise**: **Save File**:
      - File: **Recorded Audio**
-     - Ask Where to Save: **Off**, destination: `iCloud Drive → Obsidian → HealthVault → 00_Inbox`
+     - Ask Where to Save: **Off**, destination: `Obsidian → HealthVault → 00_Inbox` (On My iPhone copy preferred — see cloud warning)
      - Name: `voice-<Current Date>`.m4a — tap the name field, insert **Current Date** formatted
        `yyyy-MM-dd-HHmmss`, then type `voice-` before it. (You can also use **Format Date** first.)
 6. Optional: enable **Use with Siri** ("Hey Siri, log symptom voice") and add to the Home Screen.
@@ -59,13 +70,14 @@ Result: the Hub transcribes locally with Whisper, structures it, and writes a no
 4. Add **Get Contents of URL**:
    - URL: `{{HUB}}/api/ingest/photo`
    - Method: **POST**
+   - Headers: `X-HealthVault-Token` = `{{TOKEN}}`
    - Request Body: **Form**
    - Field `file`: type **File** → **Photo** variable.
    - Field `note`: type **Text** → **Provided Input** variable.
    - Turn off **Show Error** if available.
 5. Add **If** → `[Contents of URL]` `[has any value]`:
    - **If** true: **Quick Look** `[Contents of URL]`.
-   - **Otherwise**: **Save File** — File: **Photo**; destination `iCloud Drive → Obsidian → HealthVault → 00_Inbox`;
+   - **Otherwise**: **Save File** — File: **Photo**; destination `Obsidian → HealthVault → 00_Inbox` (On My iPhone preferred);
      Name: `photo-<Current Date>.jpg` (format `yyyy-MM-dd-HHmmss`). 
 6. Enable **Use with Siri** ("Hey Siri, log symptom photo").
 
@@ -81,6 +93,7 @@ structures the note, and the photo is copied to `03_Media/YYYY-MM/`.
 3. Add **Get Contents of URL**:
    - URL: `{{HUB}}/api/ingest/research`
    - Method: **POST**
+   - Headers: `X-HealthVault-Token` = `{{TOKEN}}`
    - Request Body: **JSON**
    - Field `urls` (Array): choose the **Share Sheet Input** (Shortcuts sends the shared URLs as an array).
    - Field `source` (Text): `ios-share-sheet`.
@@ -99,10 +112,11 @@ Result: the Hub saves a research note in `04_Research/` with the URL and title; 
 
 ## Notes & troubleshooting
 
-- **Shortcuts cannot reach the Hub**: open the Hub URL in Safari on the phone first; verify Tailscale is
-  connected and the Hub is listening on a non-loopback interface (or use `tailscale serve 8000`).
-- **http vs https**: if your network blocks plain HTTP for Shortcuts, use `tailscale serve 8000` and use
-  the printed `https://...ts.net` base URL in every shortcut above.
+- **Shortcuts cannot reach the Hub / 401**: verify Tailscale is connected, `tailscale serve 8000`
+  is running on the Hub, and every Get Contents of URL action has the `X-HealthVault-Token`
+  header matching `HEALTHVAULT_TOKEN` in the Hub's `.env`.
+- **http vs https**: always use the `tailscale serve` printed `https://...ts.net` base URL in
+  every shortcut above; do not expose the Hub on a LAN/Tailscale IP with `0.0.0.0`.
 - **Fallback folder**: `Save File` destinations are chosen once in the shortcut editor and stored as a
   bookmark; they do not sync across devices automatically — set them on each iPhone/iPad.
 - **Offline at the appointment**: run **Reports → Generate Update Report** before you leave Wi-Fi; the

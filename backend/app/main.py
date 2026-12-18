@@ -16,6 +16,7 @@ from .api import health as health_api
 from .api import ingest as ingest_api
 from .api import media as media_api
 from .api import reports as reports_api
+from .api.auth import TokenAuthMiddleware
 from .config import get_settings
 from .services import terminology
 from .services.vault import ensure_vault
@@ -53,7 +54,29 @@ async def lifespan(app: FastAPI):
                 pass
 
 
+# CORS origins: exact loopback origins from CORS_ORIGINS, plus loopback and
+# Tailscale CGNAT (100.64.0.0/10 — note the second octet range 64-127, NOT
+# all of 100.x) origins by regex. No credentials: auth is a token header.
+_CORS_ORIGIN_REGEX = (
+    r"^https?://("
+    r"localhost|127\.0\.0\.1|\[::1\]"
+    r"|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}"
+    r")(:\d+)?$"
+)
+
+
 def create_app() -> FastAPI:
+    settings = get_settings()
+    token_configured = settings.auth_token is not None
+    if not token_configured:
+        log.warning(
+            "HEALTHVAULT_TOKEN is not set: the API accepts loopback clients only. "
+            "Set a token before exposing the Hub via Tailscale (tailscale serve "
+            "proxies from loopback and would bypass the loopback check)."
+        )
+    elif len(settings.auth_token or "") < 16:
+        log.warning("HEALTHVAULT_TOKEN is short (<16 chars); use a long random token.")
+
     app = FastAPI(
         title="HealthVault Hub",
         description=(
@@ -62,17 +85,23 @@ def create_app() -> FastAPI:
         ),
         version="0.1.0",
         lifespan=lifespan,
+        # Interactive docs are disabled when a token is configured (a browser
+        # cannot attach the token header to the docs page); when no token is
+        # set they remain available to loopback clients only (auth middleware).
+        docs_url=None if token_configured else "/docs",
+        redoc_url=None if token_configured else "/redoc",
+        openapi_url=None if token_configured else "/openapi.json",
     )
+    # Auth first, CORS second: Starlette wraps in reverse order, so CORS is
+    # outermost and answers preflight OPTIONS before auth sees the request.
+    app.add_middleware(TokenAuthMiddleware)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-        ],
-        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|100\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$",
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=settings.cors_origin_list,
+        allow_origin_regex=_CORS_ORIGIN_REGEX,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-HealthVault-Token"],
     )
     app.include_router(health_api.router, prefix="/api")
     app.include_router(ingest_api.router, prefix="/api")
@@ -85,8 +114,9 @@ def create_app() -> FastAPI:
     def root() -> dict:
         return {
             "name": "HealthVault Hub",
-            "docs": "/docs",
+            "docs": None if token_configured else "/docs",
             "health": "/api/health",
+            "auth": "token" if token_configured else "loopback-only (set HEALTHVAULT_TOKEN)",
             "disclaimer": terminology.DISCLAIMER,
         }
 

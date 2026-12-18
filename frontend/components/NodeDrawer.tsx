@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import { API_BASE, apiGet, errorMessage } from "@/lib/api";
+import SafeMarkdown, { AuthImage } from "@/components/SafeMarkdown";
+import { apiGet, errorMessage } from "@/lib/api";
 import type { ClinicalTerm, NodeDetail, RelatedEdge } from "@/lib/types";
 
 function Unwiki(text: string): string {
@@ -172,10 +172,9 @@ export default function NodeDrawer({
                 <section className="space-y-2">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">Photos</h3>
                   {images.map((rel) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
+                    <AuthImage
                       key={rel}
-                      src={`${API_BASE}/api/media?path=${encodeURIComponent(rel)}`}
+                      path={`/api/media?path=${encodeURIComponent(rel)}`}
                       alt={rel}
                       className="max-h-72 w-full rounded-xl border border-slate-200 object-contain"
                     />
@@ -214,7 +213,7 @@ export default function NodeDrawer({
 
               {body.trim() ? (
                 <section className="prose-report rounded-xl border border-slate-200 bg-white p-3">
-                  <ReactMarkdown>{body}</ReactMarkdown>
+                  <SafeMarkdown>{body}</SafeMarkdown>
                 </section>
               ) : (
                 <p className="text-xs text-slate-500">No note body is stored for this node.</p>

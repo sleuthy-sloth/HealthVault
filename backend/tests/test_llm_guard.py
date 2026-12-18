@@ -62,7 +62,7 @@ def test_chat_and_embed_with_mock_transport():
         if request.url.path == "/api/chat":
             return httpx.Response(200, json={"message": {"content": '{"ok": true}'}})
         if request.url.path == "/api/embed":
-            return httpx.Response(200, json={"embeddings": [[0.1, 0.2]]})
+            return httpx.Response(200, json={"embeddings": [[0.1, 0.2], [0.3, 0.4]]})
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": []})
         return httpx.Response(404)
@@ -73,7 +73,7 @@ def test_chat_and_embed_with_mock_transport():
     try:
         assert client.available() is True
         assert client.chat_json("hello") == {"ok": True}
-        assert client.embed(["hello", "world"]) == [[0.1, 0.2]]
+        assert client.embed(["hello", "world"]) == [[0.1, 0.2], [0.3, 0.4]]
     finally:
         client.close()
 

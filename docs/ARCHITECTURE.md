@@ -32,16 +32,18 @@ iPad (Mind Map /   ──┘        │                └─ HealthVault/ vault
 5. **Generate report** (`POST /api/reports/generate/{provider_id}`) — collects symptoms, severity trend, medication changes, photos, and relevant research since the provider's `last_visit`; writes `06_Reports/YYYY-MM-DD-<provider>-update.md` and a print-ready `.pdf` (WeasyPrint, if installed) with the disclaimer. Obsidian Sync delivers both to the iPad before the appointment.
 6. **Exam Room Mode** (`/exam?path=...`) — renders the cached Markdown in high-contrast format with a toggleable Advocacy & Charting Scripts drawer.
 
-## Zero-cloud guard
+## Local-inference guard + auth
 
 `backend/app/config.py` defines `is_local_host` / `assert_local_url`: only `localhost`, loopback, RFC1918/link-local, and Tailscale `100.64.0.0/10` are allowed. `OllamaClient` validates its base URL at construction and re-checks every request URL through the injected `httpx.Client` before sending. Tests use a recording `httpx.MockTransport` to assert the report-generation inference path touches only local hosts.
+
+API auth (`backend/app/api/auth.py`): with `HEALTHVAULT_TOKEN` set, every `/api/*` request must present it (constant-time compare); unset means loopback-only. CORS allows exact configured origins plus loopback/Tailscale-CGNAT patterns, no credentials. The Mac daemon refuses non-local/non-tailnet Hub URLs. Frontend Markdown rendering blocks remote images (Hub media only, fetched with the token header). Known non-local exceptions: Obsidian Sync/Tailscale coordination, first-use Whisper model download, optional iOS dictation/iCloud fallbacks.
 
 ## Storage
 
 | Store | Location | Notes |
 | --- | --- | --- |
-| Vault | `HealthVault/` | Plain Markdown + YAML; editable in Obsidian |
+| Vault | `VAULT_PATH` (outside repo) | Plain Markdown + YAML; editable in Obsidian; in-repo skeleton is templates only, content git-ignored |
 | Graph | `<GRAPH_DB_PATH>` | SQLite, rebuilt from the vault |
 | Vectors | `<LANCEDB_PATH>` | Embedded LanceDB table `notes` |
-| Reports | `HealthVault/06_Reports/` | `.md` + `.pdf`, synced to the iPad |
-| Config | `.env` | Model names, paths, watcher toggle |
+| Reports | `<vault>/06_Reports/` | `.md` + `.pdf`, synced to the iPad |
+| Config | `.env` | Model names, paths, watcher toggle, `HEALTHVAULT_TOKEN` |

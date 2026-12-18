@@ -57,9 +57,13 @@ def test_terminology_uses_llm_when_available():
                 ],
             }
 
+    # Severity is patient-entered only: the LLM's 6 is ignored because the
+    # patient did not state a severity. The proposed term is an accepted
+    # alias and is canonicalized to the allowlist term + hint.
     result = terminology.extract_clinical_terms("Tingling in left fingers", llm=FakeLLM())
-    assert result["severity"] == 6
-    assert result["clinical_terms"][0]["term"] == "Paresthesia of upper extremity"
+    assert result["severity"] is None
+    assert result["clinical_terms"][0]["term"] == "Paresthesia of skin"
+    assert result["clinical_terms"][0]["code_hint"] == "ICD-10: R20.2"
     assert result["body_systems"] == ["neurological", "dermatological"]
     assert result["source"] == "llm"
     assert "not a medical diagnosis" in result["disclaimer"]
