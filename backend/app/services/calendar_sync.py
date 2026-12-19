@@ -335,21 +335,14 @@ def _as_date(value: Any) -> dt.date | None:
     return parsed.date() if parsed else None
 
 
-def apply_calendar(
+def apply_events(
     settings: Settings,
-    ics_text: str | None = None,
+    events: list[dict[str, Any]],
     *,
     now_dt: dt.datetime | None = None,
 ) -> dict[str, Any]:
-    """Parse ICS (given text or settings.calendar_file) and update provider dates."""
-    if ics_text is None:
-        cal = settings.calendar_file
-        if cal is None or not Path(cal).exists():
-            return {"events": 0, "providers_updated": 0, "updated": [], "error": "No calendar ICS configured"}
-        ics_text = Path(cal).read_text(encoding="utf-8", errors="replace")
-
+    """Apply parsed calendar events to providers with the strict matcher."""
     today = now_dt or now()
-    events = parse_ics(ics_text, now_dt=today)
 
     providers: list[tuple[Path, dict, str]] = []
     for path, meta, _body in iter_notes(settings.vault, PROVIDERS_DIR):
@@ -408,3 +401,82 @@ def apply_calendar(
         "updated": updated,
         "skipped_ambiguous": skipped_ambiguous,
     }
+
+
+def apply_calendar(
+    settings: Settings,
+    ics_text: str | None = None,
+    *,
+    now_dt: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Parse ICS (given text or settings.calendar_file) and update provider dates."""
+    if ics_text is None:
+        cal = settings.calendar_file
+        if cal is None or not Path(cal).exists():
+            return {"events": 0, "providers_updated": 0, "updated": [], "error": "No calendar ICS configured"}
+        ics_text = Path(cal).read_text(encoding="utf-8", errors="replace")
+
+    today = now_dt or now()
+    events = parse_ics(ics_text, now_dt=today)
+    return apply_events(settings, events, now_dt=today)
+
+
+def _ics_escape(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace("\r", "\\n")
+    )
+
+
+def build_visits_ics(
+    settings: Settings, *, now_dt: dt.datetime | None = None
+) -> tuple[str, int]:
+    """Build a read-only ICS of provider last/next visits, entirely locally.
+
+    One all-day VEVENT is emitted for each provider's next_visit and
+    last_visit in 05_Providers/ (skipping missing/invalid dates and providers
+    without a name). Each event's summary includes the provider name so the
+    file can be re-imported through the same strict matcher. No network call
+    is made. Returns (ics_text, event_count).
+    """
+    stamp = (now_dt or now()).strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//HealthVault//Provider Visits//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "X-WR-CALNAME:HealthVault provider visits",
+    ]
+    count = 0
+    for path, meta, _body in iter_notes(settings.vault, PROVIDERS_DIR):
+        name = str(meta.get("name") or "").strip()
+        if not name:
+            continue
+        provider_id = str(meta.get("id") or path.stem)
+        safe_id = re.sub(r"[^A-Za-z0-9._-]+", "-", provider_id).strip("-") or "provider"
+        for field, kind in (("next_visit", "next visit"), ("last_visit", "last visit")):
+            parsed = parse_datetime(meta.get(field))
+            if parsed is None:
+                continue
+            day = parsed.date()
+            uid = f"healthvault-{safe_id}-{field}-{day:%Y%m%d}@healthvault.local"
+            lines.extend(
+                [
+                    "BEGIN:VEVENT",
+                    f"UID:{uid}",
+                    f"DTSTAMP:{stamp}",
+                    f"DTSTART;VALUE=DATE:{day:%Y%m%d}",
+                    f"DTEND;VALUE=DATE:{(day + dt.timedelta(days=1)):%Y%m%d}",
+                    f"SUMMARY:{_ics_escape(f'{name} — {kind}')}",
+                    f"DESCRIPTION:{_ics_escape(f'Exported from HealthVault: {name} ({kind}).')}",
+                    "END:VEVENT",
+                ]
+            )
+            count += 1
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n", count

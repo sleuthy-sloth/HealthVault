@@ -7,11 +7,16 @@ read the Dictate/iCloud warnings below: two optional steps *can* send data to Ap
 ## Setup (do once)
 
 1. Install **Tailscale** on the iPhone/iPad, sign in to the same tailnet as the Windows Hub, and leave it on.
-2. On the Hub: set **`HEALTHVAULT_TOKEN`** in `.env`, keep uvicorn bound to `127.0.0.1`,
-   and run **`tailscale serve 8000`** on Windows. Use the HTTPS URL it prints
-   (`https://<your-hub>.<tailnet>.ts.net`). Do not bind `0.0.0.0` — Tailscale is a
-   network boundary, not authorization; the token is. (`tailscale serve` proxies from
-   loopback, which is exactly why the token is mandatory.)
+2. On the Hub: set **`HEALTHVAULT_TOKEN`** in `.env` and keep uvicorn bound to
+   `127.0.0.1`. Expose HTTPS on your tailnet with **one** `tailscale serve`
+   entry: either **`tailscale serve --bg --https=443 http://127.0.0.1:3000`**
+   for the built Next UI (recommended — Next proxies `/api/*` to the Hub, so the
+   UI, these shortcuts and the Mac daemon share one URL) or
+   **`tailscale serve --bg --https=443 http://127.0.0.1:8000`** for the Hub API
+   directly. Use the `https://<your-hub>.<tailnet>.ts.net` URL it prints. Do not
+   bind `0.0.0.0` — Tailscale is a network boundary, not authorization; the
+   token is. (`tailscale serve` proxies from loopback, which is exactly why the
+   token is mandatory.)
 3. Replace `{{HUB}}` below with that base URL (no trailing slash), and `{{TOKEN}}` with
    your `HEALTHVAULT_TOKEN` value. Every **Get Contents of URL** action below needs a
    header: tap **Headers** → add `X-HealthVault-Token` = `{{TOKEN}}`. Without it the
@@ -135,17 +140,21 @@ after ingest; semantic links regenerate when Ollama is reachable.
 
 ## Notes & troubleshooting
 
-- **Shortcuts cannot reach the Hub / 401**: verify Tailscale is connected, `tailscale serve 8000`
-  is running on the Hub, and every Get Contents of URL action has the `X-HealthVault-Token`
-  header matching `HEALTHVAULT_TOKEN` in the Hub's `.env`. A 401 now triggers the Files/`00_Inbox`
-  fallback instead of looking like success — if captures keep landing in the inbox, the token
-  (or Hub availability) is the first thing to check. Also check `00_Inbox/_failed/` (quarantined
-  failures, if present) before assuming a capture was lost.
-- **http vs https**: always use the `tailscale serve` printed `https://...ts.net` base URL in
-  every shortcut above; do not expose the Hub on a LAN/Tailscale IP with `0.0.0.0`.
+- **Shortcuts cannot reach the Hub / 401**: verify Tailscale is connected, your
+  `tailscale serve` HTTPS URL is running on the Hub (either the Next UI on :3000, which
+  proxies `/api/*`, or the Hub directly on :8000), and every Get Contents of URL action
+  has the `X-HealthVault-Token` header matching `HEALTHVAULT_TOKEN` in the Hub's `.env`.
+  A 401 triggers the Files/`00_Inbox` fallback instead of looking like success — if
+  captures keep landing in the inbox, the token (or Hub availability) is the first thing
+  to check. Also check `00_Inbox/_failed/` (quarantined failures, if present) before
+  assuming a capture was lost.
+- **http vs https**: always use the `tailscale serve` printed `https://...ts.net` base URL
+  in every shortcut above; do not expose the Hub on a LAN/Tailscale IP with `0.0.0.0`.
 - **Fallback folder**: `Save File` destinations are chosen once in the shortcut editor and stored as a
   bookmark; they do not sync across devices automatically — set them on each iPhone/iPad.
 - **Offline at the appointment**: run **Reports → Generate Update Report** before you leave Wi-Fi; the
-  `.md` and `.pdf` land in `06_Reports/` and Obsidian Sync pushes them to the iPad for Exam Room Mode.
+  `.md`, `.pdf` and self-contained offline `.html` land in `06_Reports/` and Obsidian Sync
+  pushes them to the iPad. Open the `.html` from Files/Obsidian in Exam Room Mode with no
+  Hub at all — it needs no network (the web Exam Room view keeps its own cached copy too).
 - **No diagnosis**: every generated note and report says "Patient-Reported Symptom Summary & Clinical
   Terminology Reference — not a medical diagnosis." Use it as a memory aid, not as a diagnosis.

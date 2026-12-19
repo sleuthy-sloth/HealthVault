@@ -6,6 +6,7 @@ specialty: ""
 last_visit:
 next_visit:
 focus_areas: [] # body systems/keywords; reports show matching symptoms + a count of the rest
+phone: "" # shown on the emergency wallet card (/card)
 allergies: [] # e.g. [penicillin]; rendered in every report
 ---
 

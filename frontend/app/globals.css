@@ -19,15 +19,20 @@ body {
   height: 40px;
 }
 
+.prose-report {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+}
+
 .prose-report h1 {
-  font-size: 1.5rem;
+  font-size: 1.5em;
   line-height: 1.25;
   font-weight: 700;
   margin: 0 0 0.75rem;
 }
 
 .prose-report h2 {
-  font-size: 1.2rem;
+  font-size: 1.2em;
   font-weight: 700;
   margin: 1.5rem 0 0.5rem;
   padding-bottom: 0.25rem;
@@ -35,7 +40,7 @@ body {
 }
 
 .prose-report h3 {
-  font-size: 1.05rem;
+  font-size: 1.05em;
   font-weight: 700;
   margin: 1rem 0 0.35rem;
 }
@@ -75,7 +80,7 @@ body {
   width: 100%;
   border-collapse: collapse;
   margin: 0.75rem 0 1rem;
-  font-size: 0.92rem;
+  font-size: 0.92em;
 }
 
 .prose-report th,
@@ -93,4 +98,133 @@ body {
 .prose-report a {
   color: #1d4ed8;
   text-decoration: underline;
+}
+
+/* Reading script box (Exam Room scripts drawer, system fonts only) */
+.exam-script-box {
+  border-color: #0f172a;
+  background-color: #f8fafc;
+}
+
+/* High-contrast mode: report article + advocacy scripts drawer */
+.exam-high-contrast .prose-report {
+  background: #ffffff;
+  color: #000000;
+  border-color: #000000;
+  border-width: 2px;
+}
+
+.exam-high-contrast .prose-report h1,
+.exam-high-contrast .prose-report h2,
+.exam-high-contrast .prose-report h3 {
+  color: #000000;
+}
+
+.exam-high-contrast .prose-report h2 {
+  border-bottom: 3px solid #000000;
+}
+
+.exam-high-contrast .prose-report blockquote {
+  background: #000000;
+  color: #ffffff;
+  border-left-color: #000000;
+}
+
+.exam-high-contrast .prose-report th {
+  background: #000000;
+  color: #ffffff;
+}
+
+.exam-high-contrast .prose-report th,
+.exam-high-contrast .prose-report td {
+  border: 2px solid #000000;
+}
+
+.exam-high-contrast .prose-report a {
+  color: #000000;
+  text-decoration: underline;
+}
+
+.exam-high-contrast .prose-report .text-slate-500,
+.exam-high-contrast .prose-report .text-slate-600 {
+  color: #000000 !important;
+}
+
+.exam-high-contrast .exam-scripts-drawer {
+  background: #ffffff;
+  color: #000000;
+  border-left: 3px solid #000000;
+}
+
+.exam-high-contrast .exam-scripts-drawer .prose-report {
+  border: none;
+  background: #ffffff;
+}
+
+.exam-high-contrast .exam-scripts-header {
+  border-bottom: 2px solid #000000;
+}
+
+.exam-high-contrast .exam-script-box {
+  background: #ffffff;
+  border: 2px solid #000000;
+}
+
+/* Emergency wallet card: print / Save PDF layout (8.5×11, large text) */
+@media print {
+  @page {
+    size: letter;
+    margin: 0.6in;
+  }
+
+  body > header,
+  body > footer,
+  .wallet-no-print {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+  }
+
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+
+  .wallet-card {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    border: 2px solid #000000 !important;
+    box-shadow: none !important;
+    padding: 18pt !important;
+    font-size: 15pt !important;
+    line-height: 1.35 !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .wallet-card h2 {
+    font-size: 20pt !important;
+  }
+
+  .wallet-card h3 {
+    font-size: 13pt !important;
+  }
+
+  .wallet-card * {
+    color: #000000 !important;
+  }
+
+  .wallet-card .wallet-cross rect {
+    fill: #dc2626 !important;
+  }
+
+  .wallet-grid {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 16pt !important;
+  }
 }

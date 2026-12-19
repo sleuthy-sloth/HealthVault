@@ -20,6 +20,7 @@ MAX_ICS_CHARS = 2_000_000  # ~2 MB of ICS text
 MAX_CLINICAL_TERMS = 20
 MAX_TERM_CHARS = 80
 MAX_SEMANTIC_EDGES = 200
+MAX_TOKEN_CHARS = 512
 
 UrlStr = Annotated[str, Field(max_length=MAX_URL_CHARS)]
 TermStr = Annotated[str, Field(min_length=1, max_length=MAX_TERM_CHARS)]
@@ -48,6 +49,26 @@ class GraphRebuildRequest(BaseModel):
 
 class CalendarImportRequest(BaseModel):
     ics: str | None = Field(default=None, max_length=MAX_ICS_CHARS)
+
+
+class SessionSignInRequest(BaseModel):
+    """POST /api/auth/session body: the Hub token, exchanged for a cookie."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1, max_length=MAX_TOKEN_CHARS)
+
+
+class ReportGenerateRequest(BaseModel):
+    """POST /api/reports/generate/{provider_id} body.
+
+    Per-report toggle: embed linked photos as base64 data URIs in the
+    offline HTML and PDF. Default true; the Markdown always keeps its links.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    embed_images: bool = True
 
 
 class NotePatchRequest(BaseModel):

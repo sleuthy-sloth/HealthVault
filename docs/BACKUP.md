@@ -24,6 +24,12 @@ python scripts/backup_vault.py backup
 
 # Smaller archive without derived _data/ (rebuild after restore):
 python scripts/backup_vault.py backup --exclude-derived --out-dir ~/backups
+
+# Encrypted (recommended): writes healthvault-<stamp>.tar.gz.enc
+# (AES-256-GCM + PBKDF2-SHA256; needs the `cryptography` package from
+# backend/requirements.txt)
+python scripts/backup_vault.py backup --exclude-derived --encrypt \
+  --password-file ~/.healthvault-backup-pass
 ```
 
 Equivalent plain-tar commands, if you prefer:
@@ -33,9 +39,14 @@ tar -czf "healthvault-$(date +%Y%m%d-%H%M%S).tar.gz" HealthVault
 tar -tzf healthvault-YYYYMMDD-HHMMSS.tar.gz | head   # list contents
 ```
 
-**Archives are not encrypted.** They contain your full health notes.
-Store them only on an encrypted disk / encrypted backup service, never
-in a public or synced-unencrypted folder.
+**Unencrypted by default.** Plain `.tar.gz` archives contain your full health
+notes — store them only on an encrypted disk / encrypted backup service, never
+in a public or synced-unencrypted folder. With `--encrypt` the archive is
+AES-256-GCM encrypted (`.tar.gz.enc`); the password comes from
+`--password-file` (first line), the `HEALTHVAULT_BACKUP_PASSWORD` environment
+variable, or an interactive prompt. A wrong password or a modified archive fails
+authentication on `list` / `verify` / `restore`. **Keep the password somewhere
+recoverable and separate from the backups** — losing it means losing the backups.
 
 ## Cadence and retention (suggested)
 
@@ -52,13 +63,52 @@ in a public or synced-unencrypted folder.
 - At least one copy should leave the Hub machine (encrypted external
   drive or encrypted cloud backup), or a disk failure takes both.
 
-## Restore drill (do this once before you need it, then quarterly)
+## Scheduling automatic backups
+
+**Windows (Hub):** register a daily user-level Task Scheduler job (no admin
+rights needed). The script does not install anything by itself — you run it once:
+
+```powershell
+# Password file: first line is the backup password. Keep it OFF the backup disk.
+.\scripts\backup_task.ps1 -PasswordFile "$env:USERPROFILE\.healthvault-backup-pass" `
+  -OutDir "D:\HealthVaultBackups" -ExcludeDerived
+# remove the task again with:
+.\scripts\backup_task.ps1 -Unregister
+```
+
+**macOS (launchd):** copy `companions/launchd/com.healthvault.backup.plist` and
+replace the `__PLACEHOLDERS__` (`__REPO_ROOT__`, `__PYTHON_BIN__`, `__BACKUP_DIR__`,
+`__PASSWORD_FILE__`, `__HOME__`), then:
+
+```bash
+cp companions/launchd/com.healthvault.backup.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.healthvault.backup.plist
+launchctl list | grep healthvault.backup
+```
+
+Both run `backup --exclude-derived --encrypt --password-file ...` daily at 02:00
+local time. Keep the password file separate from the backup destination.
+`scripts/backup_vault.py backup --encrypt` also works in cron (`cron` on the Hub
+under WSL2 is an option). After changing anything, run a backup by hand and
+`verify` the result (below).
+
+## Verify / restore drill (do this once before you need it, then quarterly)
 
 1. List archives and pick one:
 
    ```bash
    python scripts/backup_vault.py list --out-dir ~/backups
    python scripts/backup_vault.py list --archive ~/backups/healthvault-YYYYMMDD-HHMMSS.tar.gz
+   ```
+
+   Then verify the archive without touching the live vault (extracts to a temp
+   dir; decrypts if needed; checks it is readable, has one top-level vault
+   folder, and has the expected numbered folders; non-zero exit on failure):
+
+   ```bash
+   python scripts/backup_vault.py verify \
+     --archive ~/backups/healthvault-YYYYMMDD-HHMMSS.tar.gz.enc \
+     --password-file ~/.healthvault-backup-pass
    ```
 
 2. Restore into a scratch folder (never straight over the live vault):
@@ -68,6 +118,9 @@ in a public or synced-unencrypted folder.
      --archive ~/backups/healthvault-YYYYMMDD-HHMMSS.tar.gz \
      --dest /tmp/healthvault-restore-drill
    ```
+
+   Add `--password-file ~/.healthvault-backup-pass` when restoring a
+   `.tar.gz.enc` archive.
 
 3. Verify: spot-check that recent notes exist under
    `/tmp/healthvault-restore-drill/HealthVault/01_Symptoms/` and media

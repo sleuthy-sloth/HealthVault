@@ -1,6 +1,7 @@
 """Provider Update Report generator: static Markdown + print-ready PDF."""
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import html as html_lib
 import json
@@ -736,15 +737,28 @@ table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 1
 th, td { border: 1px solid #555; padding: 5px 7px; text-align: left; vertical-align: top; }
 th { background: #e8e8e8; }
 li { margin-bottom: 3px; }
+figure.embedded-photo { margin: 12px 0 16px; page-break-inside: avoid; break-inside: avoid; }
+figure.embedded-photo img { max-width: 100%; height: auto; border: 1px solid #555; }
+figcaption { font-size: 9.5pt; color: #333; margin-top: 3px; }
+.embedded-skipped { font-size: 10pt; }
 """
 
 
-def _write_pdf(markdown_text: str, pdf_path: Path, title: str) -> tuple[Path | None, str | None]:
+def _write_pdf(
+    markdown_text: str,
+    pdf_path: Path,
+    title: str,
+    embedded_images: list[dict[str, Any]] | None = None,
+    skipped_images: list[dict[str, Any]] | None = None,
+) -> tuple[Path | None, str | None]:
     try:
         from weasyprint import HTML  # lazy import
     except Exception:
         return None, "WeasyPrint not installed; PDF skipped (Markdown is offline-ready)."
     body = markdown_to_html(markdown_text)
+    photos_html = _embedded_photos_html(embedded_images or [], skipped_images or [])
+    if photos_html:
+        body = f"{body}\n{photos_html}"
     doc = (
         "<!doctype html><html><head><meta charset='utf-8'>"
         f"<title>{html_lib.escape(title)}</title><style>{_PDF_CSS}</style></head>"
@@ -757,7 +771,269 @@ def _write_pdf(markdown_text: str, pdf_path: Path, title: str) -> tuple[Path | N
         return None, f"PDF generation failed: {exc}"
 
 
-def generate_report(settings: Settings, provider_id: str, *, llm: Any | None = None) -> dict[str, Any]:
+# The offline HTML copy is one self-contained file: inline CSS, no scripts, no
+# external assets, and a strict CSP meta so opening it can never fetch anything.
+# The Advocacy & Charting Scripts drawer is a <details> element, so it needs no
+# JavaScript and works straight from Files/Obsidian on the iPad with no Hub.
+# img-src allows only data: URIs — embedded photos never trigger a network fetch.
+_OFFLINE_HTML_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+
+_OFFLINE_HTML_CSS = (
+    _PDF_CSS
+    + """
+html { background: #fff; }
+body { max-width: 46rem; margin: 0 auto; padding: 20px 16px 40px; font-size: 13.5pt; }
+h1, h2, h3, p, li, th, td, blockquote { color: #111; }
+details.scripts { margin: 22px 0 16px; padding: 10px 14px; border: 2px solid #111; border-radius: 8px; background: #f6f6f6; }
+details.scripts summary { font-weight: 700; cursor: pointer; font-size: 13pt; }
+details.scripts[open] summary { margin-bottom: 8px; }
+@media print { body { max-width: none; padding: 0; font-size: 11.5pt; } details.scripts { break-inside: avoid; } }
+"""
+)
+
+_SCRIPT_HEADINGS = ("## Questions to consider asking", "## Advocacy & charting script")
+
+
+def _split_scripts_section(markdown_text: str) -> tuple[str, str]:
+    """Move the questions + advocacy script sections out of the main body."""
+    extracted: list[str] = []
+    remaining = markdown_text
+    for heading in _SCRIPT_HEADINGS:
+        pattern = re.compile(
+            rf"^{re.escape(heading)}[ \t]*\n[\s\S]*?(?=^## |\Z)", re.MULTILINE
+        )
+        match = pattern.search(remaining)
+        if match:
+            extracted.append(match.group(0).strip())
+            remaining = remaining[: match.start()] + remaining[match.end() :]
+    remaining = re.sub(r"\n{3,}", "\n\n", remaining).strip() + "\n"
+    return remaining, "\n\n".join(extracted)
+
+
+_EMBED_IMAGE_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+
+
+def _media_rel_path(raw: str) -> str:
+    """Normalise a related_media entry (wikilink or path) to a vault-relative path."""
+    text = (raw or "").strip()
+    if text.startswith("[[") and text.endswith("]]"):
+        text = text[2:-2]
+    if "|" in text:
+        text = text.split("|", 1)[0]
+    if "#" in text:
+        text = text.split("#", 1)[0]
+    text = text.strip().replace("\\", "/").lstrip("/")
+    parts = [p for p in text.split("/") if p]
+    if not parts:
+        return ""
+    return "/".join(parts)
+
+
+def load_embedded_images(
+    settings: Settings, media_links: list[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read linked 03_Media photos as base64 data URIs, enforcing size caps.
+
+    Only files inside the vault's 03_Media/ folder are read (no network), only
+    JPEG/PNG/WebP/GIF/BMP are embedded, per-image and total raw-byte caps apply,
+    and every skipped link is reported with a reason instead of failing.
+    """
+    vault = settings.vault.resolve()
+    media_root = (vault / MEDIA_DIR).resolve()
+    max_image = settings.report_embed_max_image_bytes
+    max_total = settings.report_embed_max_total_bytes
+    max_image_mb = max_image / (1024 * 1024)
+    max_total_mb = max_total / (1024 * 1024)
+
+    embedded: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    seen: set[Path] = set()
+    total = 0
+
+    for raw in media_links:
+        rel = _media_rel_path(str(raw))
+        if not rel:
+            skipped.append({"filename": str(raw), "reason": "missing media link"})
+            continue
+        target = (vault / rel).resolve()
+        if media_root not in target.parents:
+            skipped.append({"filename": target.name, "reason": "outside 03_Media/"})
+            continue
+        if target in seen:
+            continue
+        seen.add(target)
+        if not target.is_file():
+            skipped.append({"filename": target.name, "reason": "file not found"})
+            continue
+        suffix = target.suffix.lower()
+        mime = _EMBED_IMAGE_MIME.get(suffix)
+        if mime is None:
+            skipped.append(
+                {
+                    "filename": target.name,
+                    "reason": (
+                        f"format {suffix or '?'} is not embedded "
+                        "(JPEG, PNG, WebP, GIF, BMP only)"
+                    ),
+                }
+            )
+            continue
+        try:
+            size = target.stat().st_size
+        except OSError:
+            skipped.append({"filename": target.name, "reason": "could not be read"})
+            continue
+        if size > max_image:
+            skipped.append(
+                {
+                    "filename": target.name,
+                    "reason": f"larger than the {max_image_mb:g} MB per-image cap",
+                }
+            )
+            continue
+        if total + size > max_total:
+            skipped.append(
+                {
+                    "filename": target.name,
+                    "reason": f"total embedded size cap of {max_total_mb:g} MB reached",
+                }
+            )
+            continue
+        try:
+            data = target.read_bytes()
+        except OSError:
+            skipped.append({"filename": target.name, "reason": "could not be read"})
+            continue
+        if len(data) > max_image:
+            skipped.append(
+                {
+                    "filename": target.name,
+                    "reason": f"larger than the {max_image_mb:g} MB per-image cap",
+                }
+            )
+            continue
+        if total + len(data) > max_total:
+            skipped.append(
+                {
+                    "filename": target.name,
+                    "reason": f"total embedded size cap of {max_total_mb:g} MB reached",
+                }
+            )
+            continue
+        total += len(data)
+        encoded = base64.b64encode(data).decode("ascii")
+        try:
+            media_path = str(target.relative_to(vault)).replace("\\", "/")
+        except ValueError:
+            media_path = rel
+        embedded.append(
+            {
+                "filename": target.name,
+                "media_path": media_path,
+                "mime": mime,
+                "bytes": len(data),
+                "data_uri": f"data:{mime};base64,{encoded}",
+            }
+        )
+    return embedded, skipped
+
+
+def _embedded_photos_html(
+    embedded_images: list[dict[str, Any]], skipped_images: list[dict[str, Any]]
+) -> str:
+    if not embedded_images and not skipped_images:
+        return ""
+    parts = ['<section class="embedded-photos">', "<h2>Embedded photos</h2>"]
+    if embedded_images:
+        n = len(embedded_images)
+        parts.append(
+            f"<p>{n} photo{'s' if n != 1 else ''} from symptoms since the last visit "
+            f"{'are' if n != 1 else 'is'} embedded below (base64 data URIs; no network needed).</p>"
+        )
+    for image in embedded_images:
+        filename = html_lib.escape(str(image.get("filename") or "Vault photo"))
+        parts.append(
+            '<figure class="embedded-photo">'
+            f'<img src="{image["data_uri"]}" alt="{filename}">'
+            f"<figcaption>{filename}</figcaption>"
+            "</figure>"
+        )
+    if skipped_images:
+        parts.append('<p class="embedded-skipped">Not embedded:</p>')
+        parts.append("<ul>")
+        for item in skipped_images:
+            filename = html_lib.escape(str(item.get("filename") or "photo"))
+            reason = html_lib.escape(str(item.get("reason") or "skipped"))
+            parts.append(f"<li>{filename} — {reason}</li>")
+        parts.append("</ul>")
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def build_offline_html(
+    markdown_text: str,
+    title: str,
+    embedded_images: list[dict[str, Any]] | None = None,
+    skipped_images: list[dict[str, Any]] | None = None,
+) -> str:
+    """Return one self-contained HTML document for offline exam-room reading.
+
+    Inline CSS only, no scripts, no external URLs; embedded photos are base64
+    data URIs, the scripts live in a <details> block, and a CSP meta tag allows
+    only inline styles and data: images (no network fetch).
+    """
+    main_md, scripts_md = _split_scripts_section(markdown_text)
+    body_html = markdown_to_html(main_md)
+    photos_html = _embedded_photos_html(embedded_images or [], skipped_images or [])
+    scripts_html = markdown_to_html(scripts_md) if scripts_md else ""
+    scripts_block = ""
+    if scripts_html:
+        scripts_block = (
+            '<details class="scripts"><summary>Advocacy &amp; Charting Scripts</summary>'
+            f"{scripts_html}</details>"
+        )
+    return (
+        "<!doctype html>\n"
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<meta http-equiv="Content-Security-Policy" content="{_OFFLINE_HTML_CSP}">'
+        f"<title>{html_lib.escape(title)}</title>"
+        f"<style>{_OFFLINE_HTML_CSS}</style></head>\n"
+        f"<body>\n{body_html}\n{photos_html}\n{scripts_block}\n</body></html>\n"
+    )
+
+
+def _write_html(
+    markdown_text: str,
+    html_path: Path,
+    title: str,
+    embedded_images: list[dict[str, Any]] | None = None,
+    skipped_images: list[dict[str, Any]] | None = None,
+) -> tuple[Path | None, str | None]:
+    try:
+        html_path.write_text(
+            build_offline_html(markdown_text, title, embedded_images, skipped_images),
+            encoding="utf-8",
+        )
+        return html_path, None
+    except OSError as exc:
+        return None, f"Offline HTML could not be written: {exc}"
+
+
+def generate_report(
+    settings: Settings,
+    provider_id: str,
+    *,
+    llm: Any | None = None,
+    embed_images: bool = True,
+) -> dict[str, Any]:
     vault = settings.vault
     found = find_provider(vault, provider_id)
     if found is None:
@@ -767,6 +1043,10 @@ def generate_report(settings: Settings, provider_id: str, *, llm: Any | None = N
 
     data = gather_report_data(settings, {**meta, "id": str(meta.get("id") or path.stem)})
     markdown_text = build_markdown(data, llm=llm)
+    embedded_images: list[dict[str, Any]] = []
+    skipped_images: list[dict[str, Any]] = []
+    if embed_images:
+        embedded_images, skipped_images = load_embedded_images(settings, data["media"])
 
     reports_dir = vault / REPORTS_DIR
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -783,16 +1063,27 @@ def generate_report(settings: Settings, provider_id: str, *, llm: Any | None = N
         "severity_trend": data["severity_trend"]["direction"],
         "disclaimer": DISCLAIMER,
         "status": "ready",
+        "embedded_images": len(embedded_images),
+        "embedded_skipped": len(skipped_images),
     }
     write_note(md_path, frontmatter, markdown_text)
 
-    pdf_path, warning = _write_pdf(markdown_text, md_path.with_suffix(".pdf"), TITLE)
+    pdf_path, pdf_warning = _write_pdf(
+        markdown_text, md_path.with_suffix(".pdf"), TITLE, embedded_images, skipped_images
+    )
+    html_path, html_warning = _write_html(
+        markdown_text, md_path.with_suffix(".html"), TITLE, embedded_images, skipped_images
+    )
+    warning = "; ".join(w for w in (pdf_warning, html_warning) if w) or None
 
     return {
         "provider": {"id": frontmatter["provider_id"], "name": provider_name},
         "markdown_path": _rel(vault, md_path),
         "pdf_path": _rel(vault, pdf_path) if pdf_path else None,
+        "html_path": _rel(vault, html_path) if html_path else None,
         "warning": warning,
+        "embedded_images": len(embedded_images),
+        "skipped_images": skipped_images,
         "symptom_count": len(data["symptoms"]),
         "generated": frontmatter["generated"].isoformat(),
         "title": TITLE,
@@ -809,10 +1100,13 @@ def list_reports(vault: Path) -> list[dict[str, Any]]:
             {
                 "markdown_path": _rel(vault, path),
                 "pdf_path": _rel(vault, path.with_suffix(".pdf")) if path.with_suffix(".pdf").exists() else None,
+                "html_path": _rel(vault, path.with_suffix(".html")) if path.with_suffix(".html").exists() else None,
                 "provider": str(meta.get("provider") or ""),
                 "provider_id": str(meta.get("provider_id") or ""),
                 "generated": _iso(meta.get("generated")),
                 "symptom_count": meta.get("symptom_count"),
+                "embedded_images": meta.get("embedded_images") or 0,
+                "embedded_skipped": meta.get("embedded_skipped") or 0,
                 "title": str(meta.get("title") or TITLE),
                 "disclaimer": str(meta.get("disclaimer") or DISCLAIMER),
             }

@@ -1,53 +1,35 @@
-export const API_BASE = (
-  process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000"
-).replace(/\/$/, "");
+import type { AuthStatus, SignInResponse } from "@/lib/types";
+
+/**
+ * Same-origin by default: the browser calls /api/... on the page's own origin
+ * and the Next server proxies /api/* to the loopback Hub (see next.config.mjs).
+ * Only the UI port needs `tailscale serve`, nothing device-specific is baked
+ * into the build, and there are no CORS preflights. Set NEXT_PUBLIC_API_BASE
+ * only if the UI and API live on different origins (it is build-time and must
+ * never contain the token).
+ */
+export const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "");
 
 export const HUB_OFFLINE_HINT =
   "Could not reach the HealthVault Hub. Make sure the Hub is running on the Windows laptop " +
-  "(uvicorn app.main:app --host 127.0.0.1 --port 8000), that this device is on the same " +
-  "Tailscale network, and that the Hub token (top right) matches HEALTHVAULT_TOKEN on the Hub.";
+  "(uvicorn app.main:app --host 127.0.0.1 --port 8000) and that this Next server can proxy " +
+  "to it, that this device is on the same Tailscale network, and that you are signed in.";
 
 /**
- * Hub token handling.
- *
- * The token is a shared secret (HEALTHVAULT_TOKEN on the Hub). It is NEVER
- * baked into the build (no NEXT_PUBLIC_* secret): the user pastes it once
- * into the Hub token box in the header and it is kept in this browser's
- * localStorage, sent as the X-HealthVault-Token header on every API call.
- * When the Hub has no token configured it only accepts loopback clients,
- * so same-machine use works with no token at all.
+ * Session auth: the Hub token is exchanged once for a short-lived HttpOnly,
+ * SameSite=Strict session cookie via POST /api/auth/session. The token is
+ * never stored in this browser and page scripts cannot read the cookie; the
+ * browser sends it automatically on same-origin /api requests (forwarded by
+ * the Next proxy). Header tokens still work for Shortcuts and the Mac daemon.
  */
-const TOKEN_STORAGE_KEY = "healthvault-token";
+export const AUTH_SESSION_PATH = "/api/auth/session";
+export const AUTH_LOGOUT_PATH = "/api/auth/logout";
+export const AUTH_STATE_EVENT = "healthvault-auth-changed";
 
-export function getHubToken(): string {
-  if (typeof window === "undefined") return "";
-  try {
-    return window.localStorage.getItem(TOKEN_STORAGE_KEY) || "";
-  } catch {
-    return "";
+export function notifyAuthChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(AUTH_STATE_EVENT));
   }
-}
-
-export function setHubToken(token: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (token.trim()) {
-      window.localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
-    } else {
-      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    /* storage unavailable (private mode): token lasts for this page only */
-  }
-}
-
-export function hasHubToken(): boolean {
-  return getHubToken().length > 0;
-}
-
-function authHeaders(): Record<string, string> {
-  const token = getHubToken();
-  return token ? { "X-HealthVault-Token": token } : {};
 }
 
 class ApiError extends Error {
@@ -69,7 +51,8 @@ async function fetchWithTimeout(
   try {
     return await fetch(`${API_BASE}${path}`, {
       ...init,
-      headers: { ...authHeaders(), ...(init.headers || {}) },
+      credentials: "same-origin",
+      headers: { ...(init.headers || {}) },
       signal: controller.signal,
     });
   } catch (err) {
@@ -82,7 +65,7 @@ async function fetchWithTimeout(
   }
 }
 
-async function throwIfError(response: Response): Promise<void> {
+async function throwIfError(response: Response, path: string): Promise<void> {
   if (response.ok) return;
   let detail = `Hub returned HTTP ${response.status}`;
   try {
@@ -92,14 +75,20 @@ async function throwIfError(response: Response): Promise<void> {
     /* ignore */
   }
   if (response.status === 401 || response.status === 403) {
-    detail += " Check the Hub token in the header matches HEALTHVAULT_TOKEN on the Hub.";
+    if (!path.startsWith("/api/auth/")) {
+      // Let the header sign-in control refresh to “Session expired” / “Sign in”.
+      notifyAuthChanged();
+    }
+    if (response.status === 401 && !path.startsWith("/api/auth/")) {
+      detail += " Sign in again from the header (or check HEALTHVAULT_TOKEN on the Hub).";
+    }
   }
   throw new ApiError(detail, response.status);
 }
 
 async function request<T>(path: string, init: RequestInit, timeoutMs: number): Promise<T> {
   const response = await fetchWithTimeout(path, init, timeoutMs);
-  await throwIfError(response);
+  await throwIfError(response, path);
   return (await response.json()) as T;
 }
 
@@ -135,15 +124,36 @@ export function apiPatch<T>(path: string, body?: unknown, timeoutMs = 60000): Pr
   );
 }
 
+/** Fetch a text Hub resource (e.g. the exported visits .ics) with the session cookie. */
+export async function apiText(path: string, timeoutMs = 60000): Promise<string> {
+  const response = await fetchWithTimeout(path, { method: "GET", cache: "no-store" }, timeoutMs);
+  await throwIfError(response, path);
+  return await response.text();
+}
+
+/** Sign-in state for this request (used by the header control on load). */
+export function apiAuthStatus(): Promise<AuthStatus> {
+  return apiGet<AuthStatus>(AUTH_SESSION_PATH, 15000);
+}
+
+/** Exchange the Hub token for a short HttpOnly, SameSite=Strict session cookie. */
+export function apiSignIn(token: string): Promise<SignInResponse> {
+  return apiPost<SignInResponse>(AUTH_SESSION_PATH, { token }, 30000);
+}
+
+/** Clear the session cookie. */
+export function apiSignOut(): Promise<{ signed_out: boolean }> {
+  return apiPost<{ signed_out: boolean }>(AUTH_LOGOUT_PATH, {}, 30000);
+}
+
 /**
- * Fetch a binary Hub resource (photo, report PDF) with the token header and
- * return an object URL for <img>/<a>. Plain <img src=".../api/media"> cannot
- * attach the header, so media must go through here. Caller must
+ * Fetch a binary Hub resource (photo, report PDF/HTML) with the session cookie
+ * and return an object URL for <img>/<a>/window.open. Caller must
  * URL.revokeObjectURL when done.
  */
 export async function apiBlobUrl(path: string, timeoutMs = 60000): Promise<string> {
   const response = await fetchWithTimeout(path, { method: "GET", cache: "no-store" }, timeoutMs);
-  await throwIfError(response);
+  await throwIfError(response, path);
   const blob = await response.blob();
   return URL.createObjectURL(blob);
 }

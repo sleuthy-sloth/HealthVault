@@ -10,6 +10,7 @@ python-frontmatter>=1.1,<2
 PyYAML>=6.0,<7
 watchdog>=4.0,<7
 python-multipart>=0.0.9,<1
+cryptography>=42,<50
 
 # dev / test
 pytest>=8.2,<10

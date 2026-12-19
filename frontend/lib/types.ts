@@ -70,6 +70,12 @@ export interface Provider {
 export interface ReportSummary {
   markdown_path: string;
   pdf_path: string | null;
+  /** Self-contained offline HTML copy in 06_Reports/ (inline CSS, no network). */
+  html_path?: string | null;
+  /** Count of linked photos embedded in the PDF/offline HTML. */
+  embedded_images?: number | null;
+  /** Count of linked photos skipped (size cap / unsupported format / missing). */
+  embedded_skipped?: number | null;
   provider: string;
   provider_id: string;
   generated: string | null;
@@ -82,6 +88,11 @@ export interface GeneratedReport {
   provider: { id: string; name: string };
   markdown_path: string;
   pdf_path: string | null;
+  /** Self-contained offline HTML copy in 06_Reports/ (inline CSS, no network). */
+  html_path?: string | null;
+  /** Linked photos embedded as base64 data URIs in the PDF/offline HTML. */
+  embedded_images?: number;
+  skipped_images?: { filename?: string; reason: string }[];
   warning: string | null;
   symptom_count: number;
   generated: string;
@@ -94,6 +105,8 @@ export interface ReportContent {
   meta: Record<string, unknown>;
   markdown: string;
   pdf_path: string | null;
+  /** Self-contained offline HTML copy in 06_Reports/, if generated. */
+  html_path?: string | null;
 }
 
 export interface IngestResult {
@@ -134,4 +147,135 @@ export interface NoteCorrectionResponse {
   /** Term strings, or term objects if the Hub includes code hints. */
   clinical_terms: (string | ClinicalTerm)[];
   dropped_terms: string[];
+}
+
+/**
+ * GET/POST /api/auth/session — sign-in state. The browser authenticates with a
+ * short-lived HttpOnly, SameSite=Strict session cookie; the Hub token itself
+ * is never stored by the page.
+ */
+export interface AuthStatus {
+  authenticated: boolean;
+  method: "cookie" | "header" | "loopback" | null;
+  token_configured: boolean;
+  expired: boolean;
+  /** loopback | not_loopback | header | cookie | missing | expired | invalid */
+  reason: string | null;
+  expires_at: string | null;
+}
+
+export interface SignInResponse {
+  authenticated: boolean;
+  method: "cookie" | "header" | "loopback" | null;
+  token_configured: boolean;
+  expired: boolean;
+  reason?: string | null;
+  expires_at: string | null;
+}
+
+/** GET /api/search?q=... — local vault text search with highlighted snippets. */
+export interface SearchHighlight {
+  start: number;
+  end: number;
+}
+
+export interface SearchResult {
+  id: string;
+  type: "symptom" | "medication" | "provider" | "research" | string;
+  title: string;
+  path: string;
+  snippet: string;
+  highlights: SearchHighlight[];
+}
+
+export interface SearchResponse {
+  query: string;
+  terms: string[];
+  total: number;
+  truncated: boolean;
+  counts: Record<string, number>;
+  results: SearchResult[];
+}
+
+/** POST /api/calendar/import (ICS text) or /api/calendar/caldav/import. */
+export interface CalendarImportResult {
+  events: number;
+  providers_updated: number;
+  updated?: {
+    path?: string;
+    last_visit?: string | null;
+    next_visit?: string | null;
+  }[];
+  skipped_ambiguous?: number;
+  error?: string;
+}
+
+/** GET /api/timeline?months=3|6|12 — local vault timeline data. */
+export interface TimelineEntry {
+  id: string;
+  type: "symptom" | "medication" | string;
+  date: string;
+  severity?: number | null;
+  title: string;
+  snippet: string;
+  path: string;
+}
+
+export interface TimelineSeverityPoint {
+  id: string;
+  date: string;
+  severity: number;
+}
+
+export interface TimelineMedMarker {
+  id: string;
+  date: string;
+  label: string;
+}
+
+export interface TimelineResponse {
+  months: number;
+  start: string;
+  end: string;
+  symptom_count: number;
+  medication_change_count: number;
+  severity_points: TimelineSeverityPoint[];
+  medication_markers: TimelineMedMarker[];
+  entries: TimelineEntry[];
+}
+
+/** GET /api/card — local emergency wallet card data from the vault. */
+export interface WalletCardMedication {
+  id: string;
+  name: string;
+  dosage: string;
+  frequency: string;
+  edit_path: string;
+}
+
+export interface WalletCardContact {
+  name: string;
+  relation: string;
+  phone: string;
+  edit_path: string;
+}
+
+export interface WalletCardProvider {
+  id: string;
+  name: string;
+  phone: string;
+  edit_path: string;
+}
+
+export interface WalletCardResponse {
+  generated_at: string;
+  vault_name: string;
+  medications: WalletCardMedication[];
+  allergies: string[];
+  emergency_contacts: WalletCardContact[];
+  contacts_exists: boolean;
+  contacts_path: string;
+  providers: WalletCardProvider[];
+  warnings: string[];
+  disclaimer: string;
 }

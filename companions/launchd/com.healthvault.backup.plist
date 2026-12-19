@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  HealthVault daily encrypted backup (MacBook or any Mac that can see the vault).
+  Runs at 02:00 local time. Replace the __PLACEHOLDERS__ and copy to
+  ~/Library/LaunchAgents/com.healthvault.backup.plist, then:
+
+    launchctl load ~/Library/LaunchAgents/com.healthvault.backup.plist
+    launchctl list | grep healthvault
+
+  Keep __PASSWORD_FILE__ (first line = backup password) separate from the
+  backup destination, and make sure the destination is on an encrypted disk.
+  Test once by hand first: python3 __REPO_ROOT__/scripts/backup_vault.py verify --archive ...
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.healthvault.backup</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PYTHON_BIN__</string>
+    <string>__REPO_ROOT__/scripts/backup_vault.py</string>
+    <string>backup</string>
+    <string>--out-dir</string>
+    <string>__BACKUP_DIR__</string>
+    <string>--exclude-derived</string>
+    <string>--encrypt</string>
+    <string>--password-file</string>
+    <string>__PASSWORD_FILE__</string>
+  </array>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>2</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/healthvault-backup.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/healthvault-backup.log</string>
+</dict>
+</plist>

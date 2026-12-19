@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .api import auth as auth_api
 from .api import calendar as calendar_api
 from .api import graph as graph_api
 from .api import health as health_api
@@ -17,6 +18,9 @@ from .api import ingest as ingest_api
 from .api import media as media_api
 from .api import notes as notes_api
 from .api import reports as reports_api
+from .api import search as search_api
+from .api import timeline as timeline_api
+from .api import wallet_card as card_api
 from .api.auth import TokenAuthMiddleware
 from .config import get_settings
 from .services import terminology
@@ -57,7 +61,9 @@ async def lifespan(app: FastAPI):
 
 # CORS origins: exact loopback origins from CORS_ORIGINS, plus loopback and
 # Tailscale CGNAT (100.64.0.0/10 — note the second octet range 64-127, NOT
-# all of 100.x) origins by regex. No credentials: auth is a token header.
+# all of 100.x) origins by regex. Credentials are not allowed cross-origin:
+# the browser UI uses the same-origin Next proxy, where its HttpOnly session
+# cookie is forwarded normally; auth is a session cookie or a token header.
 _CORS_ORIGIN_REGEX = (
     r"^https?://("
     r"localhost|127\.0\.0\.1|\[::1\]"
@@ -101,7 +107,7 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origin_list,
         allow_origin_regex=_CORS_ORIGIN_REGEX,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-HealthVault-Token"],
     )
     app.include_router(health_api.router, prefix="/api")
@@ -111,6 +117,10 @@ def create_app() -> FastAPI:
     app.include_router(media_api.router, prefix="/api")
     app.include_router(calendar_api.router, prefix="/api")
     app.include_router(notes_api.router, prefix="/api")
+    app.include_router(auth_api.router, prefix="/api")
+    app.include_router(search_api.router, prefix="/api")
+    app.include_router(timeline_api.router, prefix="/api")
+    app.include_router(card_api.router, prefix="/api")
 
     @app.get("/")
     def root() -> dict:
@@ -118,7 +128,11 @@ def create_app() -> FastAPI:
             "name": "HealthVault Hub",
             "docs": None if token_configured else "/docs",
             "health": "/api/health",
-            "auth": "token" if token_configured else "loopback-only (set HEALTHVAULT_TOKEN)",
+            "auth": (
+                "token header or browser session cookie (sign in via /api/auth/session)"
+                if token_configured
+                else "loopback-only (set HEALTHVAULT_TOKEN)"
+            ),
             "disclaimer": terminology.DISCLAIMER,
         }
 

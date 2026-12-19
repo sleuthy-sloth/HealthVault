@@ -77,14 +77,41 @@ class Settings(BaseSettings):
     calendar_ics: Path | None = None
     watcher_enabled: bool = True
 
+    # Optional read-only CalDAV sync (Reports -> Import from calendar).
+    # CALDAV_URL is the calendar collection URL; CALDAV_USERNAME and
+    # CALDAV_PASSWORD (an app-specific password) live in the git-ignored .env
+    # and are sent only as HTTP Basic auth to that host. Leave all three
+    # unset to keep the Hub fully offline (ICS file import still works).
+    caldav_url: str | None = None
+    caldav_username: str | None = None
+    caldav_password: str | None = None
+    caldav_timeout_seconds: float = 20.0
+
     # Shared-secret token for the Hub API (env HEALTHVAULT_TOKEN).
-    # When set, every /api/* request must present it (X-HealthVault-Token
-    # header or Authorization: Bearer). When unset, only loopback clients
-    # are allowed — which means `tailscale serve` (proxied from loopback)
-    # would bypass that check, so ALWAYS set a token before exposing the
-    # Hub beyond this machine. Generate one with e.g.
+    # When set, every protected /api/* request must present it as the
+    # X-HealthVault-Token header or Authorization: Bearer, OR carry a valid
+    # browser session cookie (POST /api/auth/session exchanges this token
+    # for a short-lived HttpOnly, SameSite=Strict cookie). When unset, only
+    # loopback clients are allowed — which means `tailscale serve` (proxied
+    # from loopback) would bypass that check, so ALWAYS set a token before
+    # exposing the Hub beyond this machine. Generate one with e.g.
     #   python -c "import secrets; print(secrets.token_urlsafe(32))"
     healthvault_token: str | None = None
+
+    # Browser session cookie lifetime in seconds (env SESSION_TTL_SECONDS).
+    # Default 12 hours; clamped to 60..86400.
+    session_ttl_seconds: int = 12 * 3600
+    # Set SESSION_COOKIE_SECURE=true when all browser access is HTTPS
+    # (recommended with `tailscale serve`); the default keeps
+    # http://127.0.0.1:3000 development working.
+    session_cookie_secure: bool = False
+
+    # Report photo embedding (base64 data URIs in the offline HTML + PDF):
+    # per-image and total raw-byte caps (env REPORT_EMBED_MAX_IMAGE_MB /
+    # REPORT_EMBED_MAX_TOTAL_MB). Photos over a cap are skipped and listed
+    # in the report; the Markdown always keeps its existing links.
+    report_embed_max_image_mb: float = 5.0
+    report_embed_max_total_mb: float = 12.0
 
     # Comma-separated exact CORS origins for the frontend
     # (env CORS_ORIGINS). Loopback + Tailscale CGNAT origins are also
@@ -106,6 +133,27 @@ class Settings(BaseSettings):
     def auth_token(self) -> str | None:
         token = (self.healthvault_token or "").strip()
         return token or None
+
+    @property
+    def session_ttl(self) -> int:
+        """Session lifetime in seconds, clamped to 60s..24h."""
+        return max(60, min(24 * 3600, int(self.session_ttl_seconds)))
+
+    @property
+    def report_embed_max_image_bytes(self) -> int:
+        try:
+            mb = float(self.report_embed_max_image_mb)
+        except (TypeError, ValueError):
+            mb = 5.0
+        return max(0, int(mb * 1024 * 1024))
+
+    @property
+    def report_embed_max_total_bytes(self) -> int:
+        try:
+            mb = float(self.report_embed_max_total_mb)
+        except (TypeError, ValueError):
+            mb = 12.0
+        return max(0, int(mb * 1024 * 1024))
 
     def _resolve(self, p: Path) -> Path:
         p = Path(p).expanduser()

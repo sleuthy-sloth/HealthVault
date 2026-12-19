@@ -59,8 +59,14 @@ mandatory before any of the following.
 Bind to `127.0.0.1` always. To reach the Hub from the Mac/iPhone/iPad over Tailscale:
 
 1. Set `HEALTHVAULT_TOKEN` in `.env` and restart the Hub.
-2. Run `tailscale serve 8000` (HTTPS on your tailnet — best for iOS Shortcuts).
-3. Give each client the token: frontend header token box, Shortcuts header
+2. Expose **one** HTTPS origin on the tailnet: either
+   `tailscale serve --bg --https=443 http://127.0.0.1:3000` for the built Next UI
+   (recommended — Next proxies `/api/*` to the Hub, so the UI, iOS Shortcuts and the Mac
+   daemon all use it) or `tailscale serve --bg --https=443 http://127.0.0.1:8000` for
+   direct Hub API access.
+3. Give each client the token: for the frontend, click **Sign in** in the header and paste
+   `HEALTHVAULT_TOKEN` (the Hub exchanges it for a short `HttpOnly`, `SameSite=Strict`
+   session cookie; the token is not stored in the browser); Shortcuts header
    (`companions/ios_shortcuts.md`), Mac daemon `HEALTHVAULT_TOKEN` env.
 
 Do **not** bind `0.0.0.0`. Tailscale is a network boundary, not authorization —
@@ -71,49 +77,73 @@ The Hub refuses any inference URL whose host is not localhost, loopback, RFC1918
 
 ## 4. Frontend (Next.js)
 
+The browser calls `/api/...` on its own origin, and the Next server proxies `/api/*`
+to the loopback Hub (`HUB_ORIGIN`, default `http://127.0.0.1:8000`). Nothing
+device-specific is baked in: build once, and expose only the UI port over Tailscale.
+
 ```powershell
 cd frontend
-npm install
-npm run dev        # http://localhost:3000 (laptop only)
+npm ci
+npm run dev          # http://localhost:3000 — dev; /api is proxied to the Hub
 ```
 
-**`NEXT_PUBLIC_API_BASE` is build-time.** Next.js inlines `NEXT_PUBLIC_*` values into the
-JavaScript bundle when you run `npm run build` (or start `npm run dev`) — changing
-`frontend/.env.local` afterwards does nothing until you **rebuild/restart**. The default
-(`http://127.0.0.1:8000`) only works in a browser on the Hub itself; on the iPad it points at
-the iPad. For iPad use you must build with the Hub's Tailscale address, e.g.:
+For the iPad (or any device on the tailnet):
 
 ```powershell
 cd frontend
-# frontend/.env.local — the Hub API as reached FROM THE IPAD:
-#   NEXT_PUBLIC_API_BASE=https://<your-hub>.<tailnet>.ts.net
-npm install
+npm ci
 npm run build
 npx next start -H 127.0.0.1 -p 3000
-```
-
-Then expose both ports over the tailnet (API on 443, UI on 8443, both proxied from loopback):
-
-```powershell
-tailscale serve --bg --https=443  http://127.0.0.1:8000
-tailscale serve --bg --https=8443 http://127.0.0.1:3000
-# iPad opens https://<your-hub>.<tailnet>.ts.net:8443
+# one tailscale serve entry covers the UI *and* the /api it proxies:
+tailscale serve --bg --https=443 http://127.0.0.1:3000
+# iPad opens https://<your-hub>.<tailnet>.ts.net
 ```
 
 Notes:
 
-- The **token is still required**: paste `HEALTHVAULT_TOKEN` into the header token box in the
-  UI (stored in that browser's localStorage). Never put the token in `NEXT_PUBLIC_*` — it would
-  be baked into the bundle for anyone who can load the page.
-- If API calls fail with CORS errors from the `:8443` origin, add that exact origin to
-  `CORS_ORIGINS` in the Hub `.env` and restart the backend.
-- `npx next start -H 0.0.0.0 -p 3000` also works and is reachable at the Hub's Tailscale/LAN IP
-  directly, but it exposes the UI to the whole LAN, not just the tailnet — the API token still
-  gates data, yet loopback + `tailscale serve` above is the recommended setup. If you use
-  `-H 0.0.0.0`, `NEXT_PUBLIC_API_BASE` must still be an address the iPad can reach (the Hub's
-  Tailscale IP/serve URL, not `127.0.0.1`), and you must rebuild after changing it.
-- The web Exam Room view needs the Hub reachable; the offline guarantee is the report `.md`/`.pdf`
-  in `06_Reports/` synced to the iPad via Obsidian — generate it before you leave.
+- **The token is still required** beyond loopback: click **Sign in** in the UI header and
+  paste `HEALTHVAULT_TOKEN`. The Hub exchanges it for a short-lived session cookie
+  (`HttpOnly`, `SameSite=Strict`, default 12 h via `SESSION_TTL_SECONDS`) that the Next
+  proxy forwards to the Hub; the token is never stored in this browser and page scripts
+  cannot read the cookie. The header shows **Signed in**, **Session expired** (enter the
+  token again), or the no-token loopback state. Shortcuts, the Mac daemon and curl keep
+  using the `X-HealthVault-Token` header. Never put the token in `NEXT_PUBLIC_*`. Set
+  `SESSION_COOKIE_SECURE=true` when all browser access is HTTPS (e.g. through
+  `tailscale serve`); the default works with `http://127.0.0.1:3000` development.
+- The same `https://<your-hub>.<tailnet>.ts.net` origin works for iOS Shortcuts and the
+  Mac daemon too (`/api/...` is proxied by Next to the Hub); a second
+  `tailscale serve 8000` is optional for direct API access. The Mac daemon accepts
+  `*.ts.net` hosts.
+- With the default relative API base there are no CORS preflights. `CORS_ORIGINS` only
+  matters if you set `NEXT_PUBLIC_API_BASE` to call the Hub on a different origin; add
+  that exact origin and restart the Hub.
+- `HUB_ORIGIN` is read by the Next config (only needed if the Hub is not on
+  `127.0.0.1:8000`; rebuild after changing it). Next must run on the Windows Hub machine
+  so it can reach the loopback Hub.
+- If you do set `NEXT_PUBLIC_API_BASE`, it is **build-time** (Next inlines it into the
+  bundle): rebuild/restart after changing it. The default (empty) uses the same origin.
+- Offline at the appointment: the synced `.md`/`.pdf` pair and the self-contained
+  **offline HTML** copy (`…-update.html`: inline CSS, no scripts, no network, scripts in
+  a `<details>` drawer) live in `06_Reports/`; open the HTML from Files/Obsidian on the
+  iPad with no Hub at all. The web Exam Room view also keeps a cached copy of the last
+  report in the browser: by default it is unencrypted localStorage, and an optional
+  passcode lock in **Cache settings** encrypts cached reports with WebCrypto AES-GCM (key
+  derived from the passcode with PBKDF2-SHA256; the passcode is not stored). After a
+  reload the cache starts locked, prompts to unlock, and falls back to the Hub while
+  locked; locked / unlocked / unencrypted is shown on the toolbar button, and cached
+  reports can be cleared from the same drawer. Encrypted cache needs a secure context
+  (HTTPS/Tailscale or localhost) for WebCrypto. Provider Update Reports can embed photos
+  linked from symptoms since the last visit as base64 data URIs in the PDF and offline
+  HTML (no network fetch; per-image/total caps `REPORT_EMBED_MAX_IMAGE_MB` /
+  `REPORT_EMBED_MAX_TOTAL_MB`; toggle on the Reports page; Markdown keeps its links;
+  skipped photos are listed as not embedded in the report). Exam Room Mode also has
+  touch-friendly reading controls — an **A−/A/A+** text-size scale (90%–150%, active level
+  shown) and a **high-contrast** toggle — applied to the report article and the advocacy
+  scripts drawer with system fonts, persisted per device in localStorage; the generated
+  offline HTML/PDF are unaffected.
+- `npx next start -H 0.0.0.0 -p 3000` also works and exposes the UI to the whole LAN,
+  not just the tailnet — the API token still gates data, but loopback + `tailscale serve`
+  above is the recommended setup.
 
 ## 5. Obsidian vault
 
@@ -127,7 +157,7 @@ means inference and storage are local, not that no cloud service is involved any
 
 Optional: install the community **Advanced URI** plugin if you want the Shortcuts fallback to open directly into a vault note.
 
-The Hub watches `00_Inbox/` automatically: drop an audio memo, photo, or `.txt`/`.md` file there and it is transcribed/described/structured into `01_Symptoms/`, with the original archived under `00_Inbox/_processed/`. Voice/photo source files are copied into `03_Media/YYYY-MM/`.
+For the `/card` emergency wallet card, copy `_system/templates/emergency_contacts.md` to `_system/emergency_contacts.md` and fill in each contact's name/relation/phone, and set `phone` in each provider note in `05_Providers/` (allergies come from the `allergies` lists in provider and medication notes). The Hub watches `00_Inbox/` automatically: drop an audio memo, photo, or `.txt`/`.md` file there and it is transcribed/described/structured into `01_Symptoms/`, with the original archived under `00_Inbox/_processed/`. Voice/photo source files are copied into `03_Media/YYYY-MM/`.
 
 ## 6. Verify everything locally
 
@@ -139,13 +169,23 @@ pytest
 # structure check
 cd ..
 python scripts/verify_structure.py
+
+# real-stack smoke test: starts a throwaway Hub on a free loopback port with a
+# temp vault and exercises Ollama/Whisper/WeasyPrint if installed; never touches
+# your real vault
+python scripts/smoke_local.py
+# optional: python scripts/smoke_local.py --audio ~/voice-memo.m4a
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same checks on push: structure, pytest, and the frontend typecheck + build. Push the repo to GitHub to see them run.
+CI (`.github/workflows/ci.yml`) runs structure, pytest, and the frontend typecheck +
+build on every push. The Playwright browser tests (mocked API) run weekly or on manual
+dispatch via `.github/workflows/e2e.yml` — see [docs/TESTING.md](TESTING.md) for how
+to run the smoke test and E2E suite locally.
 
 ## 7. Guardrails
 
 - **Local inference** — all Ollama calls hit `OLLAMA_BASE_URL` (local) and non-local URLs are refused; `test_no_cloud.py` records every request host during inference and report generation and fails on any non-local host. Exceptions to know about: faster-whisper downloads model weights from Hugging Face on first use (no audio sent; set `WHISPER_LOCAL_FILES_ONLY=true` after), Obsidian Sync/Tailscale coordination, and **research ingest fetches each saved URL once** (bounded 8s/512KB, http/https public hosts only — private/loopback/tailnet targets and redirects to them are refused; the site sees the Hub's IP and the URL). Set `HEALTHVAULT_RESEARCH_FETCH=0` in the backend environment to disable fetching entirely (notes are still saved from URL/title). iOS Dictate/Siri and iCloud fallbacks are Apple-cloud — see `companions/ios_shortcuts.md`.
+- **CalDAV (optional, read-only)** — when `CALDAV_URL`, `CALDAV_USERNAME` and `CALDAV_PASSWORD` (an app-specific password) are set in the git-ignored `.env`, Reports → **Import from calendar** sends one read-only CalDAV `REPORT` (HTTP Basic auth over `https://`, or a local address) to that calendar host and updates provider dates with the same strict matcher as ICS import. The password is only sent to that host (same-host redirects only; errors never echo it; request headers are not logged), nothing is written to the calendar, and it is a documented outbound exception to local-only — leave `CALDAV_*` unset to stay offline. **Import ICS file** (`POST /api/calendar/import`) remains the offline fallback. **Export visits (.ics)** (`GET /api/calendar/export/visits.ics`) builds a read-only all-day `.ics` from each provider's `last_visit`/`next_visit` locally — no calendar server is contacted — and downloads it in the browser.
 - **Authenticated API** — token required when `HEALTHVAULT_TOKEN` is set; loopback-only otherwise. CORS allows exact configured origins plus loopback/Tailscale-CGNAT patterns, no credentials.
 - **Vault out of git** — real vault outside the repo; in-repo skeleton content git-ignored except templates/.gitkeep.
 - **Clinical guardrails** — allowlisted terms only (diagnoses dropped + flagged), patient-entered severity, sanitized report narrative, current meds + allergies always rendered.

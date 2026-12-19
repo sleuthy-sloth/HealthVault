@@ -170,6 +170,12 @@ export default function MindMap() {
     void load();
   }, [load]);
 
+  // Search results link here as /?node=<id>; open that node's drawer.
+  useEffect(() => {
+    const nodeParam = new URLSearchParams(window.location.search).get("node");
+    if (nodeParam) setSelectedId(nodeParam);
+  }, []);
+
   const rebuild = useCallback(async () => {
     setRebuilding(true);
     setError(null);
