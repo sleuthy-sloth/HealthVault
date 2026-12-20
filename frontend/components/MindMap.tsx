@@ -14,6 +14,7 @@ import {
 import type { Edge, Node, NodeProps, NodeTypes } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { apiGet, apiPost, errorMessage } from "@/lib/api";
+import { currentResolvedTheme, subscribeResolvedTheme, type ResolvedTheme } from "@/lib/theme";
 import type { GraphEdge, GraphNode, GraphResponse } from "@/lib/types";
 import NodeDrawer from "./NodeDrawer";
 
@@ -22,51 +23,40 @@ type HealthNodeType = Node<HealthNodeData, "health">;
 
 const TYPE_ORDER = ["symptom", "medication", "provider", "research", "media"];
 
-const COLORS: Record<string, { bg: string; border: string; text: string }> = {
-  symptom: { bg: "#fef2f2", border: "#ef4444", text: "#7f1d1d" },
-  medication: { bg: "#eff6ff", border: "#3b82f6", text: "#1e3a8a" },
-  research: { bg: "#f5f3ff", border: "#8b5cf6", text: "#4c1d95" },
-  media: { bg: "#fffbeb", border: "#f59e0b", text: "#78350f" },
-  provider: { bg: "#ecfdf5", border: "#10b981", text: "#064e3b" },
-};
-const FALLBACK = { bg: "#f1f5f9", border: "#64748b", text: "#0f172a" };
-
-function colorOf(type: string) {
-  return COLORS[type] ?? FALLBACK;
-}
-
-function edgeColor(type: string): string {
+function edgeColor(type: string, theme: ResolvedTheme): string {
   switch (type) {
     case "temporal":
-      return "#f97316";
+      return theme === "dark" ? "#fb923c" : "#f97316";
     case "semantic":
-      return "#8b5cf6";
+      return theme === "dark" ? "#a78bfa" : "#8b5cf6";
     case "media":
-      return "#f59e0b";
+      return theme === "dark" ? "#fbbf24" : "#f59e0b";
     default:
-      return "#64748b";
+      return theme === "dark" ? "#94a3b8" : "#64748b";
   }
 }
 
 function HealthNode({ data }: NodeProps<HealthNodeType>) {
   const g = data.node;
-  const c = colorOf(g.type);
   return (
     <div
-      className="rounded-xl border-2 px-3 py-2 shadow-sm"
-      style={{ background: c.bg, borderColor: c.border, color: c.text, minWidth: 150, maxWidth: 230 }}
+      className="health-node rounded-xl border-2 px-3 py-2 shadow-sm"
+      data-node-type={g.type}
     >
-      <Handle type="target" position={Position.Top} style={{ width: 6, height: 6, background: c.border, border: "none" }} />
+      <Handle type="target" position={Position.Top} style={{ width: 6, height: 6 }} />
       <div className="text-[10px] font-bold uppercase tracking-wider opacity-70">{g.type}</div>
       <div className="mt-0.5 break-words text-sm font-semibold leading-snug">{g.label}</div>
-      <Handle type="source" position={Position.Bottom} style={{ width: 6, height: 6, background: c.border, border: "none" }} />
+      <Handle type="source" position={Position.Bottom} style={{ width: 6, height: 6 }} />
     </div>
   );
 }
 
 const nodeTypes = { health: HealthNode } as unknown as NodeTypes;
 
-function clusterGraph(graph: GraphResponse): { nodes: HealthNodeType[]; edges: Edge[] } {
+function clusterGraph(
+  graph: GraphResponse,
+  theme: ResolvedTheme,
+): { nodes: HealthNodeType[]; edges: Edge[] } {
   const groups = new Map<string, GraphNode[]>();
   for (const n of graph.nodes) {
     const list = groups.get(n.type) ?? [];
@@ -112,7 +102,7 @@ function clusterGraph(graph: GraphResponse): { nodes: HealthNodeType[]; edges: E
   const edges: Edge[] = graph.edges
     .filter((e) => ids.has(e.source) && ids.has(e.target))
     .map((e: GraphEdge, i: number): Edge => {
-      const stroke = edgeColor(e.type);
+      const stroke = edgeColor(e.type, theme);
       const label = e.label && e.label.length > 46 ? `${e.label.slice(0, 44)}…` : e.label;
       return {
         id: `e-${i}-${e.source}-${e.target}-${e.type}`,
@@ -125,8 +115,8 @@ function clusterGraph(graph: GraphResponse): { nodes: HealthNodeType[]; edges: E
           strokeWidth: 1.8,
           strokeDasharray: e.type === "semantic" ? "6 4" : e.type === "temporal" ? "2 3" : undefined,
         },
-        labelStyle: { fontSize: 9, fill: "#334155" },
-        labelBgStyle: { fill: "#ffffff", fillOpacity: 0.85 },
+        labelStyle: { fontSize: 9, fill: theme === "dark" ? "#cbd5e1" : "#334155" },
+        labelBgStyle: { fill: theme === "dark" ? "#1e293b" : "#ffffff", fillOpacity: 0.85 },
         markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },
       };
     });
@@ -143,6 +133,12 @@ export default function MindMap() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState<HealthNodeType>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("light");
+
+  useEffect(() => {
+    setResolvedTheme(currentResolvedTheme());
+    return subscribeResolvedTheme(setResolvedTheme);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -153,7 +149,7 @@ export default function MindMap() {
       setStatus(
         `Graph loaded: ${data.nodes.length} node${data.nodes.length === 1 ? "" : "s"}, ${data.edges.length} links.`,
       );
-      const layout = clusterGraph(data);
+      const layout = clusterGraph(data, currentResolvedTheme());
       setNodes(layout.nodes);
       setEdges(layout.edges);
     } catch (err) {
@@ -169,6 +165,12 @@ export default function MindMap() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Re-color edges for the theme without moving the laid-out nodes.
+  useEffect(() => {
+    if (!graph) return;
+    setEdges(clusterGraph(graph, resolvedTheme).edges);
+  }, [graph, resolvedTheme, setEdges]);
 
   // Search results link here as /?node=<id>; open that node's drawer.
   useEffect(() => {
@@ -253,8 +255,8 @@ export default function MindMap() {
           <span key={type} className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
-              className="inline-block h-3 w-3 rounded-full border-2"
-              style={{ background: colorOf(type).bg, borderColor: colorOf(type).border }}
+              className="health-swatch inline-block h-3 w-3 rounded-full border-2"
+              data-node-type={type}
             />
             {label}
           </span>
@@ -291,7 +293,7 @@ export default function MindMap() {
           proOptions={{ hideAttribution: true }}
           className="h-full w-full"
         >
-          <Background gap={24} color="#e2e8f0" />
+          <Background gap={24} color={resolvedTheme === "dark" ? "#334155" : "#e2e8f0"} />
           <Controls showInteractive={false} />
         </ReactFlow>
 

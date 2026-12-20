@@ -6,7 +6,7 @@ Three layers, each for a different kind of confidence:
 | --- | --- | --- | --- |
 | pytest (default CI) | Backend logic, API, guardrails, backup/encrypt, constructed vaults; Ollama/Whisper/LanceDB/WeasyPrint mocked or skipped | Every push / PR (`.github/workflows/ci.yml`) | `cd backend && pytest` |
 | Real-stack smoke | A throwaway Hub on a free loopback port with the **real** Ollama/Whisper/LanceDB/WeasyPrint paths that are installed; temp vault only | Manual, when you want to verify the actual Hub | `python scripts/smoke_local.py` |
-| Playwright E2E | The built frontend against a mocked API: capture, report generation, Exam Room scripts drawer, offline cache fallback | Manual or weekly (`.github/workflows/e2e.yml`) | see below |
+| Playwright E2E | The built frontend against a mocked API: capture, report generation, Exam Room scripts drawer, offline cache fallback, dark mode | Manual or weekly (`.github/workflows/e2e.yml`) | see below |
 
 ## 1. pytest (what CI runs)
 
@@ -25,7 +25,9 @@ WeasyPrint is present, linked-photo embedding with caps/toggle in `test_report_i
 local vault search with highlighted snippets and node-id linkage (`test_search.py`),
 local timeline ranges, severity points, medication markers and node-id linkage
 (`test_timeline.py`), emergency wallet card fields/contact parsing/warnings/auth
-(`test_wallet_card.py`), token + session-cookie auth, zero-cloud transport guard, Notion
+(`test_wallet_card.py`), medication adherence check-ins, calendar strip, 30-day
+chart, summaries and frontmatter toggle/clear (`test_adherence.py`), token +
+session-cookie auth, zero-cloud transport guard, Notion
 migration, the Mac browser daemon, and backup/restore/encryption.
 
 What CI does **not** exercise: real Ollama models, faster-whisper audio, the LanceDB
@@ -99,6 +101,24 @@ the UI flows and the same-origin wiring:
   stored reports are AES-GCM ciphertext (not plaintext Markdown), reloads to see the locked
   prompt and Hub fallback while online, then offline with a wrong and correct passcode,
   and finally clears cached reports and removes the passcode.
+- **Idle auto-lock** — with Playwright's clock, checks it is off by default, enables it from
+  the cache settings drawer with a 2-minute timeout, checks the 1-minute warning, resets on
+  “Stay signed in”, then locks the passcode cache key, calls logout and shows the sign-in
+  prompt; a second test keeps a report generation in flight past the timeout and verifies
+  the lock waits for it to finish.
+- **Dark mode** — the header theme select defaults to System (44 px target) and follows
+  `prefers-color-scheme` via `emulateMedia`; explicit light/dark applies `data-theme` on
+  `<html>`, persists in localStorage across reload, and wins over the OS scheme; the dark
+  palette is checked on the header/nav, Mind Map node and surface, Reports panel, Timeline
+  figure and chart strokes, Capture inputs and Search highlights; Exam Room is dark by
+  default but turns black-on-white with high-contrast on, and the wallet card is dark on
+  screen yet prints black-on-white with the red cross.
+- **Medication adherence** — mocks `GET /api/adherence`, checks the default Week chip and
+  “Open card” link, the 44 px Taken/Skipped pill buttons and time-of-day label, the 7-day
+  and 30-day (Month chip) calendar strips with solid-blue completed and red-outlined
+  missed days, the 30-day bar chart with percentage labels and per-medication summary;
+  asserts the check-in POST body for Taken, toggle-off (`status: null`) and Skipped, and
+  checks the empty states for no active medications and no logged doses.
 
 `@playwright/test` is intentionally not in `package.json` (so `tsc` and the default CI job
 stay light and `package-lock.json` stays in sync); install it without saving:

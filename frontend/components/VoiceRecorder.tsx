@@ -14,6 +14,7 @@
  * file picker is the fallback; permission problems get a plain message.
  */
 import { useEffect, useRef, useState } from "react";
+import { beginIdleInhibit, endIdleInhibit } from "@/lib/idleLock";
 
 const MIME_CANDIDATES = [
   "audio/mp4", // Safari / iOS
@@ -98,6 +99,14 @@ export default function VoiceRecorder({
         Boolean(navigator.mediaDevices?.getUserMedia),
     );
   }, []);
+
+  // Idle auto-lock must not interrupt an active recording (including the
+  // microphone-permission "starting" step).
+  useEffect(() => {
+    if (phase !== "starting" && phase !== "recording") return;
+    beginIdleInhibit();
+    return () => endIdleInhibit();
+  }, [phase]);
 
   const stopTracks = () => {
     streamRef.current?.getTracks().forEach((t) => t.stop());

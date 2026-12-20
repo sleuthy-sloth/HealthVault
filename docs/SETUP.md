@@ -140,7 +140,7 @@ Notes:
   touch-friendly reading controls — an **A−/A/A+** text-size scale (90%–150%, active level
   shown) and a **high-contrast** toggle — applied to the report article and the advocacy
   scripts drawer with system fonts, persisted per device in localStorage; the generated
-  offline HTML/PDF are unaffected.
+  offline HTML/PDF are unaffected. An optional **idle auto-lock** in the same cache settings drawer (2–60 minute timeout) warns 1 minute before locking, locks the offline cache key, calls the Hub logout endpoint to clear the browser session and shows the sign-in prompt; pointer/keyboard/touch activity resets it, and it waits for an active voice recording or report generation to finish. The header **Theme** select (Light / Dark / System) is per device (`healthvault-theme` in localStorage; System follows the OS colour scheme) and switches the web UI — navigation, Mind Map, Reports, Timeline, Capture, Search, Exam Room and the wallet card — to a dark palette; the generated offline HTML/PDF and the printed wallet card stay black-on-white. The `/adherence` screen stores Taken/Skipped check-ins in each medication note's `adherence` frontmatter (one entry per day; tap the active choice again to clear it) — no extra vault files are created.
 - `npx next start -H 0.0.0.0 -p 3000` also works and exposes the UI to the whole LAN,
   not just the tailnet — the API token still gates data, but loopback + `tailscale serve`
   above is the recommended setup.

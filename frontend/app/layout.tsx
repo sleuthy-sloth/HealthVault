@@ -1,8 +1,15 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import HubToken from "@/components/HubToken";
+import IdleLockManager from "@/components/IdleLockManager";
 import SearchBox from "@/components/SearchBox";
+import ThemeToggle from "@/components/ThemeToggle";
 import "./globals.css";
+
+// Applies the saved (per-device) theme before the page paints, so a dark
+// preference does not flash light on load. Mirrors `lib/theme.ts`.
+const THEME_BOOTSTRAP =
+  "(function(){try{var p=window.localStorage.getItem(\"healthvault-theme\");var d=p===\"dark\"||(p!==\"light\"&&window.matchMedia(\"(prefers-color-scheme: dark)\").matches);var r=document.documentElement;r.dataset.theme=d?\"dark\":\"light\";r.style.colorScheme=d?\"dark\":\"light\";}catch(e){}})();";
 
 export const metadata: Metadata = {
   title: "HealthVault",
@@ -16,8 +23,9 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <body className="min-h-screen bg-paper text-ink antialiased">
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }} />
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
             <Link href="/" className="mr-2 text-base font-bold tracking-tight">
@@ -49,6 +57,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 Timeline
               </Link>
               <Link
+                href="/adherence"
+                className="rounded-lg px-3 py-2 text-slate-700 hover:bg-slate-100"
+              >
+                Adherence
+              </Link>
+              <Link
                 href="/card"
                 className="rounded-lg px-3 py-2 text-slate-700 hover:bg-slate-100"
               >
@@ -59,6 +73,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               Local-first
             </span>
             <SearchBox />
+            <ThemeToggle />
             <HubToken />
           </div>
         </header>
@@ -66,6 +81,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <footer className="mx-auto max-w-7xl px-4 pb-8 pt-4 text-xs leading-relaxed text-slate-500">
           Patient-Reported Symptom Summary &amp; Clinical Terminology Reference — not a medical diagnosis.
         </footer>
+        <IdleLockManager />
       </body>
     </html>
   );

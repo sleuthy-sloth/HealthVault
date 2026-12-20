@@ -81,7 +81,7 @@ function TimelineChart({ data }: { data: TimelineResponse }) {
                   x2={width - padR}
                   y1={yFor(level)}
                   y2={yFor(level)}
-                  stroke="#e2e8f0"
+                  stroke="var(--timeline-grid)"
                   strokeWidth={1}
                 />
                 <text
@@ -89,7 +89,7 @@ function TimelineChart({ data }: { data: TimelineResponse }) {
                   y={yFor(level) + 4}
                   textAnchor="end"
                   fontSize={11}
-                  fill="#64748b"
+                  fill="var(--timeline-axis)"
                 >
                   {level}
                 </text>
@@ -103,7 +103,7 @@ function TimelineChart({ data }: { data: TimelineResponse }) {
                 y={yFor(bandMax)}
                 width={plotW}
                 height={Math.max(2, yFor(bandMin) - yFor(bandMax))}
-                fill="rgba(239,68,68,0.14)"
+                fill="var(--timeline-band)"
               />
             ) : null}
 
@@ -117,17 +117,17 @@ function TimelineChart({ data }: { data: TimelineResponse }) {
                     x2={x}
                     y1={padT}
                     y2={height - padB}
-                    stroke="#2563eb"
+                    stroke="var(--timeline-med)"
                     strokeWidth={1.5}
                     strokeDasharray="4 4"
                   />
-                  <circle cx={x} cy={padT - 10} r={5} fill="#2563eb" />
+                  <circle cx={x} cy={padT - 10} r={5} fill="var(--timeline-med)" />
                 </g>
               );
             })}
 
             {points.length > 1 ? (
-              <path d={linePath} fill="none" stroke="#dc2626" strokeWidth={2} />
+              <path d={linePath} fill="none" stroke="var(--timeline-severity)" strokeWidth={2} />
             ) : null}
 
             {points.map((point, index) => {
@@ -136,7 +136,14 @@ function TimelineChart({ data }: { data: TimelineResponse }) {
               return (
                 <g key={`${point.id}-${point.date}-${index}`} data-testid="severity-point">
                   <title>{`${point.severity}/10 on ${point.date.slice(0, 10)}`}</title>
-                  <circle cx={x} cy={y} r={5} fill="#dc2626" stroke="#ffffff" strokeWidth={1.5} />
+                  <circle
+                    cx={x}
+                    cy={y}
+                    r={5}
+                    fill="var(--timeline-severity)"
+                    stroke="var(--timeline-point-ring)"
+                    strokeWidth={1.5}
+                  />
                   <text
                     data-testid="severity-point-label"
                     x={x}
@@ -144,7 +151,7 @@ function TimelineChart({ data }: { data: TimelineResponse }) {
                     textAnchor="middle"
                     fontSize={11}
                     fontWeight={700}
-                    fill="#991b1b"
+                    fill="var(--timeline-severity-label)"
                   >
                     {point.severity}
                   </text>
@@ -157,7 +164,7 @@ function TimelineChart({ data }: { data: TimelineResponse }) {
               x2={width - padR}
               y1={height - padB}
               y2={height - padB}
-              stroke="#94a3b8"
+              stroke="var(--timeline-axis)"
             />
             {axisDates.map((iso, index) => (
               <text
@@ -166,7 +173,7 @@ function TimelineChart({ data }: { data: TimelineResponse }) {
                 y={height - padB + 20}
                 textAnchor={index === 0 ? "start" : index === 2 ? "end" : "middle"}
                 fontSize={11}
-                fill="#64748b"
+                fill="var(--timeline-axis)"
               >
                 {iso.slice(0, 10)}
               </text>

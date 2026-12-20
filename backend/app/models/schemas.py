@@ -21,6 +21,7 @@ MAX_CLINICAL_TERMS = 20
 MAX_TERM_CHARS = 80
 MAX_SEMANTIC_EDGES = 200
 MAX_TOKEN_CHARS = 512
+MAX_MED_ID_CHARS = 100
 
 UrlStr = Annotated[str, Field(max_length=MAX_URL_CHARS)]
 TermStr = Annotated[str, Field(min_length=1, max_length=MAX_TERM_CHARS)]
@@ -85,3 +86,18 @@ class NotePatchRequest(BaseModel):
     clinical_terms: list[TermStr] | None = Field(
         default=None, max_length=MAX_CLINICAL_TERMS
     )
+
+
+class AdherenceCheckinRequest(BaseModel):
+    """POST /api/adherence/checkin body.
+
+    ``status`` records that dose day as taken or skipped; ``null`` clears
+    the check-in (tap the active choice again to undo). ``date`` defaults
+    to today on the Hub.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    med_id: str = Field(min_length=1, max_length=MAX_MED_ID_CHARS)
+    status: str | None = Field(default=None, pattern="^(taken|skipped)$")
+    date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")

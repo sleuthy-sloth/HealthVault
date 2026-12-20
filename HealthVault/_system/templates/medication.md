@@ -11,6 +11,7 @@ changelog:
   - date: "{{date:YYYY-MM-DD}}"
     change: "Started"
     reason: ""
+adherence: [] # local Taken/Skipped dose check-ins: [{date, status, at}]
 ---
 
 ## Notes

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .api import adherence as adherence_api
 from .api import auth as auth_api
 from .api import calendar as calendar_api
 from .api import graph as graph_api
@@ -121,6 +122,7 @@ def create_app() -> FastAPI:
     app.include_router(search_api.router, prefix="/api")
     app.include_router(timeline_api.router, prefix="/api")
     app.include_router(card_api.router, prefix="/api")
+    app.include_router(adherence_api.router, prefix="/api")
 
     @app.get("/")
     def root() -> dict:

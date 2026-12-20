@@ -279,3 +279,55 @@ export interface WalletCardResponse {
   warnings: string[];
   disclaimer: string;
 }
+
+/** GET /api/adherence?period=week|month — local medication adherence data. */
+export interface AdherenceMedication {
+  id: string;
+  name: string;
+  dosage: string;
+  frequency: string;
+  time_of_day: string;
+  today_status: "taken" | "skipped" | null;
+  today_at: string | null;
+  edit_path: string;
+}
+
+export interface AdherenceDay {
+  date: string;
+  status: string;
+  taken: number;
+  skipped: number;
+  expected: number;
+}
+
+export interface AdherenceChartPoint {
+  date: string;
+  taken: number;
+  expected: number;
+  percent: number;
+}
+
+export interface AdherenceSummary {
+  id: string;
+  name: string;
+  dosage: string;
+  frequency: string;
+  taken: number;
+  skipped: number;
+  expected: number;
+  percent: number;
+  edit_path: string;
+}
+
+export interface AdherenceResponse {
+  generated_at: string;
+  today: string;
+  period: "week" | "month" | string;
+  start: string;
+  end: string;
+  window_start: string;
+  medications: AdherenceMedication[];
+  days: AdherenceDay[];
+  chart: AdherenceChartPoint[];
+  summaries: AdherenceSummary[];
+}

@@ -6,6 +6,14 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "@/lib/api";
+import {
+  IDLE_LOCK_EVENT,
+  IDLE_LOCK_MINUTES_OPTIONS,
+  clampIdleMinutes,
+  readIdleLockSettings,
+  saveIdleLockSettings,
+  type IdleLockSettings,
+} from "@/lib/idleLock";
 import { MIN_CACHE_PASSCODE_CHARS, webCryptoAvailable } from "@/lib/offlineCache";
 
 interface Props {
@@ -34,8 +42,21 @@ export default function OfflineCachePanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [idleSettings, setIdleSettings] = useState<IdleLockSettings>(() =>
+    readIdleLockSettings(),
+  );
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const cryptoOk = webCryptoAvailable();
+
+  useEffect(() => {
+    const sync = () => setIdleSettings(readIdleLockSettings());
+    window.addEventListener(IDLE_LOCK_EVENT, sync);
+    return () => window.removeEventListener(IDLE_LOCK_EVENT, sync);
+  }, []);
+
+  const updateIdle = (patch: Partial<IdleLockSettings>) => {
+    setIdleSettings(saveIdleLockSettings({ ...idleSettings, ...patch }));
+  };
 
   useEffect(() => {
     closeRef.current?.focus();
@@ -266,6 +287,52 @@ export default function OfflineCachePanel({
               </p>
             ) : null}
           </div>
+
+          <section className="space-y-2 border-t border-slate-200 pt-4">
+            <h3 className="text-sm font-bold text-slate-900">Auto-lock after inactivity</h3>
+            <p className="text-xs text-slate-600">
+              Optional. After the selected idle time without pointer, keyboard or touch
+              activity, the offline cache key locks and the Hub browser session is signed
+              out, showing the sign-in prompt. It warns 1 minute before locking and waits
+              for an active voice recording or report generation to finish.
+            </p>
+            <label className="flex items-start gap-2 text-sm text-slate-800">
+              <input
+                type="checkbox"
+                checked={idleSettings.enabled}
+                onChange={(e) => updateIdle({ enabled: e.target.checked })}
+                className="mt-0.5 h-4 w-4"
+              />
+              <span className="font-semibold">Enable idle auto-lock</span>
+            </label>
+            <div>
+              <label
+                htmlFor="idle-lock-minutes"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Auto-lock timeout
+              </label>
+              <select
+                id="idle-lock-minutes"
+                value={String(idleSettings.minutes)}
+                onChange={(e) =>
+                  updateIdle({ minutes: clampIdleMinutes(Number(e.target.value)) })
+                }
+                className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm outline-none focus:border-slate-900"
+              >
+                {IDLE_LOCK_MINUTES_OPTIONS.map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    {minutes} minutes
+                  </option>
+                ))}
+                {!(IDLE_LOCK_MINUTES_OPTIONS as readonly number[]).includes(
+                  idleSettings.minutes,
+                ) ? (
+                  <option value={idleSettings.minutes}>{idleSettings.minutes} minutes</option>
+                ) : null}
+              </select>
+            </div>
+          </section>
 
           <section className="space-y-2 border-t border-slate-200 pt-4">
             <p className="text-slate-700">

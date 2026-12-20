@@ -4,6 +4,14 @@
 
 :root {
   color-scheme: light;
+  /* Timeline chart palette (overridden for the dark theme below) */
+  --timeline-grid: #e2e8f0;
+  --timeline-axis: #64748b;
+  --timeline-band: rgba(239, 68, 68, 0.14);
+  --timeline-med: #2563eb;
+  --timeline-severity: #dc2626;
+  --timeline-severity-label: #991b1b;
+  --timeline-point-ring: #ffffff;
 }
 
 html,
@@ -106,6 +114,518 @@ body {
   background-color: #f8fafc;
 }
 
+/* Mind Map node palette (light); dark values are set in the dark theme block */
+.health-node,
+.health-swatch {
+  --health-node-bg: #f1f5f9;
+  --health-node-border: #64748b;
+  --health-node-text: #0f172a;
+}
+
+.health-node[data-node-type="symptom"],
+.health-swatch[data-node-type="symptom"] {
+  --health-node-bg: #fef2f2;
+  --health-node-border: #ef4444;
+  --health-node-text: #7f1d1d;
+}
+
+.health-node[data-node-type="medication"],
+.health-swatch[data-node-type="medication"] {
+  --health-node-bg: #eff6ff;
+  --health-node-border: #3b82f6;
+  --health-node-text: #1e3a8a;
+}
+
+.health-node[data-node-type="research"],
+.health-swatch[data-node-type="research"] {
+  --health-node-bg: #f5f3ff;
+  --health-node-border: #8b5cf6;
+  --health-node-text: #4c1d95;
+}
+
+.health-node[data-node-type="media"],
+.health-swatch[data-node-type="media"] {
+  --health-node-bg: #fffbeb;
+  --health-node-border: #f59e0b;
+  --health-node-text: #78350f;
+}
+
+.health-node[data-node-type="provider"],
+.health-swatch[data-node-type="provider"] {
+  --health-node-bg: #ecfdf5;
+  --health-node-border: #10b981;
+  --health-node-text: #064e3b;
+}
+
+.health-node {
+  background-color: var(--health-node-bg);
+  border-color: var(--health-node-border);
+  color: var(--health-node-text);
+  min-width: 150px;
+  max-width: 230px;
+}
+
+.health-node .react-flow__handle {
+  background-color: var(--health-node-border);
+  border: none;
+}
+
+.health-swatch {
+  background-color: var(--health-node-bg);
+  border-color: var(--health-node-border);
+}
+
+/* Dark theme: applied as data-theme="dark" on <html> by lib/theme.ts.
+   Overrides the light utility palette for the whole web UI; the generated
+   offline HTML/PDF are untouched, and the high-contrast / print rules further
+   down force black-on-white where they apply. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --timeline-grid: #334155;
+  --timeline-axis: #94a3b8;
+  --timeline-band: rgba(248, 113, 113, 0.16);
+  --timeline-med: #60a5fa;
+  --timeline-severity: #f87171;
+  --timeline-severity-label: #fca5a5;
+  --timeline-point-ring: #0f172a;
+}
+
+html[data-theme="dark"],
+html[data-theme="dark"] body {
+  background: #0b1220;
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .bg-paper {
+  background-color: #0b1220;
+}
+
+html[data-theme="dark"] .bg-white {
+  background-color: #1e293b;
+}
+
+html[data-theme="dark"] .bg-white\/95 {
+  background-color: rgba(30, 41, 59, 0.95);
+}
+
+html[data-theme="dark"] .bg-white\/70 {
+  background-color: rgba(30, 41, 59, 0.7);
+}
+
+html[data-theme="dark"] .bg-slate-50,
+html[data-theme="dark"] .disabled\:bg-slate-50:disabled {
+  background-color: #172033;
+}
+
+html[data-theme="dark"] .bg-slate-100 {
+  background-color: #334155;
+}
+
+html[data-theme="dark"] .bg-slate-900 {
+  background-color: #334155;
+}
+
+html[data-theme="dark"] .bg-slate-900\/20 {
+  background-color: rgba(0, 0, 0, 0.6);
+}
+
+html[data-theme="dark"] .bg-black {
+  background-color: #334155;
+}
+
+html[data-theme="dark"] .bg-red-50 {
+  background-color: #3b1a1a;
+}
+
+html[data-theme="dark"] .bg-red-100 {
+  background-color: #5b2222;
+}
+
+html[data-theme="dark"] .bg-emerald-50 {
+  background-color: #0c2b24;
+}
+
+html[data-theme="dark"] .bg-emerald-100 {
+  background-color: #134e3a;
+}
+
+html[data-theme="dark"] .bg-amber-50 {
+  background-color: #33270f;
+}
+
+html[data-theme="dark"] .bg-amber-100 {
+  background-color: #4a3410;
+}
+
+html[data-theme="dark"] .bg-amber-200 {
+  background-color: #854d0e;
+}
+
+html[data-theme="dark"] .bg-blue-100 {
+  background-color: #1e3a8a;
+}
+
+html[data-theme="dark"] .bg-violet-100 {
+  background-color: #4c1d95;
+}
+
+html[data-theme="dark"] .bg-orange-100 {
+  background-color: #7c2d12;
+}
+
+html[data-theme="dark"] .bg-sky-100 {
+  background-color: #0c4a6e;
+}
+
+html[data-theme="dark"] .hover\:bg-slate-50:hover {
+  background-color: #24344f;
+}
+
+html[data-theme="dark"] .hover\:bg-red-50:hover {
+  background-color: #4a2020;
+}
+
+html[data-theme="dark"] .hover\:bg-slate-100:hover {
+  background-color: #334155;
+}
+
+html[data-theme="dark"] .hover\:bg-slate-200:hover {
+  background-color: #475569;
+}
+
+html[data-theme="dark"] .hover\:bg-slate-700:hover,
+html[data-theme="dark"] .hover\:bg-slate-800:hover {
+  background-color: #475569;
+}
+
+html[data-theme="dark"] .hover\:bg-red-100:hover {
+  background-color: #5b2222;
+}
+
+html[data-theme="dark"] .hover\:bg-emerald-100:hover {
+  background-color: #134e3a;
+}
+
+html[data-theme="dark"] .hover\:bg-amber-100:hover {
+  background-color: #4a3410;
+}
+
+html[data-theme="dark"] .text-ink {
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .text-slate-900 {
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .text-slate-800 {
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .text-slate-700 {
+  color: #cbd5e1;
+}
+
+html[data-theme="dark"] .text-slate-600,
+html[data-theme="dark"] .text-slate-500 {
+  color: #94a3b8;
+}
+
+html[data-theme="dark"] .text-black {
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .text-emerald-800,
+html[data-theme="dark"] .text-emerald-900 {
+  color: #6ee7b7;
+}
+
+html[data-theme="dark"] .text-red-700,
+html[data-theme="dark"] .text-red-800 {
+  color: #fca5a5;
+}
+
+html[data-theme="dark"] .text-amber-800 {
+  color: #fbbf24;
+}
+
+html[data-theme="dark"] .text-amber-900 {
+  color: #fcd34d;
+}
+
+html[data-theme="dark"] .text-amber-950 {
+  color: #fde68a;
+}
+
+html[data-theme="dark"] .text-blue-800 {
+  color: #93c5fd;
+}
+
+html[data-theme="dark"] .text-violet-800 {
+  color: #c4b5fd;
+}
+
+html[data-theme="dark"] .text-orange-800 {
+  color: #fdba74;
+}
+
+html[data-theme="dark"] .text-sky-800 {
+  color: #7dd3fc;
+}
+
+html[data-theme="dark"] .border-slate-200 {
+  border-color: #334155;
+}
+
+html[data-theme="dark"] .border-slate-300 {
+  border-color: #475569;
+}
+
+html[data-theme="dark"] .border-slate-900 {
+  border-color: #94a3b8;
+}
+
+html[data-theme="dark"] .border-black {
+  border-color: #cbd5e1;
+}
+
+html[data-theme="dark"] .border-red-200 {
+  border-color: #7f1d1d;
+}
+
+html[data-theme="dark"] .border-red-300 {
+  border-color: #b91c1c;
+}
+
+html[data-theme="dark"] .border-emerald-200 {
+  border-color: #065f46;
+}
+
+html[data-theme="dark"] .border-emerald-300 {
+  border-color: #059669;
+}
+
+html[data-theme="dark"] .border-amber-300 {
+  border-color: #b45309;
+}
+
+html[data-theme="dark"] .border-amber-400 {
+  border-color: #d97706;
+}
+
+html[data-theme="dark"] .focus\:border-slate-900:focus {
+  border-color: #94a3b8;
+}
+
+html[data-theme="dark"] .focus\:border-amber-700:focus {
+  border-color: #fbbf24;
+}
+
+html[data-theme="dark"] input:not([type="checkbox"]):not([type="radio"]),
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea {
+  background-color: #0f172a;
+  color: #e2e8f0;
+  border-color: #475569;
+}
+
+html[data-theme="dark"] ::placeholder {
+  color: #64748b;
+}
+
+html[data-theme="dark"] .prose-report h2 {
+  border-bottom-color: #94a3b8;
+}
+
+html[data-theme="dark"] .prose-report blockquote {
+  border-left-color: #94a3b8;
+  background: #172033;
+}
+
+html[data-theme="dark"] .prose-report th,
+html[data-theme="dark"] .prose-report td {
+  border-color: #475569;
+}
+
+html[data-theme="dark"] .prose-report th {
+  background: #334155;
+}
+
+html[data-theme="dark"] .prose-report a {
+  color: #93c5fd;
+}
+
+html[data-theme="dark"] .exam-script-box {
+  border-color: #475569;
+  background-color: #0f172a;
+}
+
+html[data-theme="dark"] .wallet-card {
+  background-color: #0b1220;
+  border-color: #cbd5e1;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .wallet-card h2,
+html[data-theme="dark"] .wallet-card h3,
+html[data-theme="dark"] .wallet-card p,
+html[data-theme="dark"] .wallet-card li,
+html[data-theme="dark"] .wallet-card span,
+html[data-theme="dark"] .wallet-card footer {
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .react-flow {
+  --xy-background-color: #0f172a;
+  --xy-edge-label-color: #cbd5e1;
+  --xy-edge-label-background-color: #1e293b;
+  --xy-controls-button-background-color: #1e293b;
+  --xy-controls-button-background-color-hover: #334155;
+  --xy-controls-button-color: #e2e8f0;
+  --xy-controls-button-color-hover: #f8fafc;
+  --xy-controls-button-border-color: #334155;
+}
+
+html[data-theme="dark"] .health-node,
+html[data-theme="dark"] .health-swatch {
+  --health-node-bg: #1e293b;
+  --health-node-border: #94a3b8;
+  --health-node-text: #e2e8f0;
+}
+
+html[data-theme="dark"] .health-node[data-node-type="symptom"],
+html[data-theme="dark"] .health-swatch[data-node-type="symptom"] {
+  --health-node-bg: #3b1c1c;
+  --health-node-border: #f87171;
+  --health-node-text: #fecaca;
+}
+
+html[data-theme="dark"] .health-node[data-node-type="medication"],
+html[data-theme="dark"] .health-swatch[data-node-type="medication"] {
+  --health-node-bg: #172554;
+  --health-node-border: #60a5fa;
+  --health-node-text: #bfdbfe;
+}
+
+html[data-theme="dark"] .health-node[data-node-type="research"],
+html[data-theme="dark"] .health-swatch[data-node-type="research"] {
+  --health-node-bg: #2e1065;
+  --health-node-border: #a78bfa;
+  --health-node-text: #ddd6fe;
+}
+
+html[data-theme="dark"] .health-node[data-node-type="media"],
+html[data-theme="dark"] .health-swatch[data-node-type="media"] {
+  --health-node-bg: #451a03;
+  --health-node-border: #fbbf24;
+  --health-node-text: #fde68a;
+}
+
+html[data-theme="dark"] .health-node[data-node-type="provider"],
+html[data-theme="dark"] .health-swatch[data-node-type="provider"] {
+  --health-node-bg: #022c22;
+  --health-node-border: #34d399;
+  --health-node-text: #a7f3d0;
+}
+
+/* Medication adherence (/adherence): bar chart, calendar strip and progress */
+.adherence-chart .adherence-bar {
+  fill: #2563eb;
+}
+
+.adherence-chart .adherence-label {
+  fill: #475569;
+}
+
+.adherence-chart .adherence-axis {
+  fill: #64748b;
+}
+
+.adherence-chart .adherence-grid {
+  stroke: #e2e8f0;
+}
+
+.adherence-day[data-status="complete"] {
+  background-color: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.adherence-day[data-status="partial"] {
+  background-color: #dbeafe;
+  border-color: #60a5fa;
+  color: #1e3a8a;
+}
+
+.adherence-day[data-status="missed"] {
+  background-color: #ffffff;
+  border-color: #ef4444;
+  color: #b91c1c;
+}
+
+.adherence-day[data-status="pending"],
+.adherence-day[data-status="upcoming"],
+.adherence-day[data-status="none"] {
+  background-color: #f8fafc;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
+.adherence-progress {
+  background-color: #e2e8f0;
+}
+
+.adherence-progress > span {
+  background-color: #2563eb;
+}
+
+html[data-theme="dark"] .adherence-chart .adherence-bar {
+  fill: #60a5fa;
+}
+
+html[data-theme="dark"] .adherence-chart .adherence-label,
+html[data-theme="dark"] .adherence-chart .adherence-axis {
+  fill: #94a3b8;
+}
+
+html[data-theme="dark"] .adherence-chart .adherence-grid {
+  stroke: #334155;
+}
+
+html[data-theme="dark"] .adherence-day[data-status="complete"] {
+  background-color: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .adherence-day[data-status="partial"] {
+  background-color: #1e3a8a;
+  border-color: #60a5fa;
+  color: #bfdbfe;
+}
+
+html[data-theme="dark"] .adherence-day[data-status="missed"] {
+  background-color: #1e293b;
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+html[data-theme="dark"] .adherence-day[data-status="pending"],
+html[data-theme="dark"] .adherence-day[data-status="upcoming"],
+html[data-theme="dark"] .adherence-day[data-status="none"] {
+  background-color: #172033;
+  border-color: #475569;
+  color: #94a3b8;
+}
+
+html[data-theme="dark"] .adherence-progress {
+  background-color: #334155;
+}
+
+html[data-theme="dark"] .adherence-progress > span {
+  background-color: #60a5fa;
+}
+
 /* High-contrast mode: report article + advocacy scripts drawer */
 .exam-high-contrast .prose-report {
   background: #ffffff;
@@ -170,6 +690,100 @@ body {
   border: 2px solid #000000;
 }
 
+/* High-contrast mode stays black-on-white even when the dark theme is on */
+html[data-theme="dark"] .exam-high-contrast .prose-report {
+  background: #ffffff;
+  color: #000000;
+  border-color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report h1,
+html[data-theme="dark"] .exam-high-contrast .prose-report h2,
+html[data-theme="dark"] .exam-high-contrast .prose-report h3,
+html[data-theme="dark"] .exam-high-contrast .prose-report p,
+html[data-theme="dark"] .exam-high-contrast .prose-report li,
+html[data-theme="dark"] .exam-high-contrast .prose-report a,
+html[data-theme="dark"] .exam-high-contrast .prose-report ul,
+html[data-theme="dark"] .exam-high-contrast .prose-report ol,
+html[data-theme="dark"] .exam-high-contrast .prose-report blockquote,
+html[data-theme="dark"] .exam-high-contrast .prose-report th,
+html[data-theme="dark"] .exam-high-contrast .prose-report td {
+  color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report h2 {
+  border-bottom-color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report blockquote {
+  background: #000000;
+  color: #ffffff;
+  border-left-color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report th {
+  background: #000000;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report th,
+html[data-theme="dark"] .exam-high-contrast .prose-report td {
+  border-color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report blockquote p,
+html[data-theme="dark"] .exam-high-contrast .prose-report blockquote strong,
+html[data-theme="dark"] .exam-high-contrast .prose-report th strong {
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report .bg-white,
+html[data-theme="dark"] .exam-high-contrast .prose-report .bg-slate-50,
+html[data-theme="dark"] .exam-high-contrast .prose-report .bg-slate-100 {
+  background-color: #ffffff;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report .border-slate-200,
+html[data-theme="dark"] .exam-high-contrast .prose-report .border-slate-300 {
+  border-color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .prose-report .text-slate-500,
+html[data-theme="dark"] .exam-high-contrast .prose-report .text-slate-600 {
+  color: #000000 !important;
+}
+
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer {
+  background: #ffffff;
+  color: #000000;
+  border-left-color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer .bg-white,
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer .exam-script-box {
+  background-color: #ffffff;
+  border-color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer .border-slate-200,
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer .border-slate-300 {
+  border-color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer button {
+  background-color: #ffffff;
+  border-color: #000000;
+  color: #000000;
+}
+
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer h2,
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer h3,
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer p,
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer a,
+html[data-theme="dark"] .exam-high-contrast .exam-scripts-drawer li {
+  color: #000000;
+}
+
 /* Emergency wallet card: print / Save PDF layout (8.5×11, large text) */
 @media print {
   @page {
@@ -186,6 +800,7 @@ body {
   html,
   body {
     background: #ffffff !important;
+    color: #000000 !important;
   }
 
   main {
@@ -193,10 +808,13 @@ body {
     padding: 0 !important;
   }
 
+  /* The printed wallet card is always black-on-white, even in dark theme */
   .wallet-card {
     width: 100% !important;
     max-width: none !important;
     margin: 0 !important;
+    background-color: #ffffff !important;
+    color: #000000 !important;
     border: 2px solid #000000 !important;
     box-shadow: none !important;
     padding: 18pt !important;
@@ -216,6 +834,10 @@ body {
 
   .wallet-card * {
     color: #000000 !important;
+  }
+
+  .wallet-card .border-black {
+    border-color: #000000 !important;
   }
 
   .wallet-card .wallet-cross rect {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { apiGet, apiPost, apiText, errorMessage } from "@/lib/api";
+import { beginIdleInhibit, endIdleInhibit } from "@/lib/idleLock";
 import type { CalendarImportResult, GeneratedReport, Provider, ReportSummary } from "@/lib/types";
 
 function describeImport(res: CalendarImportResult): string {
@@ -56,6 +57,13 @@ export default function ReportsView() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Idle auto-lock must not interrupt an active report generation.
+  useEffect(() => {
+    if (busyId === null) return;
+    beginIdleInhibit();
+    return () => endIdleInhibit();
+  }, [busyId]);
 
   const generate = async (provider: Provider) => {
     setBusyId(provider.id);

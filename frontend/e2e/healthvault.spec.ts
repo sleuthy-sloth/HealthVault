@@ -951,3 +951,800 @@ test("emergency wallet card renders vault data, warnings, edit links and print",
     .evaluate((el) => window.getComputedStyle(el).gridTemplateColumns);
   expect(gridCols.split(" ").length).toBe(2);
 });
+
+test("idle auto-lock is configurable, warns, resets on activity, locks the cache and signs out", async ({
+  page,
+}) => {
+  await page.clock.install();
+
+  let signedIn = true;
+  const logoutCalls: number[] = [];
+  await page.route("**/api/auth/session", async (route, request) => {
+    if (request.method() === "POST") {
+      signedIn = true;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(SIGNED_IN_STATUS),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(
+        signedIn
+          ? SIGNED_IN_STATUS
+          : {
+              authenticated: false,
+              method: null,
+              token_configured: true,
+              expired: false,
+              reason: "missing",
+              expires_at: null,
+            },
+      ),
+    });
+  });
+  await page.route("**/api/auth/logout", async (route) => {
+    logoutCalls.push(Date.now());
+    signedIn = false;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ signed_out: true, authenticated: false }),
+    });
+  });
+  await page.route(/\/api\/reports\/content\?/, async (route) => {
+    if (!signedIn) {
+      await route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({
+          detail: "Missing or invalid HealthVault session or token.",
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(REPORT_CONTENT),
+    });
+  });
+
+  await page.goto(`/exam?path=${encodeURIComponent(REPORT_PATH)}`);
+  await expect(page.getByRole("heading", { name: "Exam Room Mode" })).toBeVisible();
+
+  const warningText = "Auto-lock in 1 minute — tap or type to stay signed in.";
+
+  // Optional: disabled by default, so no warning or lock after a long idle time.
+  await page.clock.fastForward(10 * 60_000);
+  await expect(page.getByText(warningText)).toBeHidden();
+  expect(logoutCalls).toHaveLength(0);
+
+  // Configure a passcode (to prove the cache key locks) and a 2-minute idle timeout.
+  await page.getByRole("button", { name: /Offline cache unencrypted/i }).click();
+  const panel = page.getByRole("dialog", { name: "Offline cache settings" });
+  await expect(panel).toBeVisible();
+  await panel.getByLabel("New cache passcode").fill("1234");
+  await panel.getByLabel("Confirm passcode").fill("1234");
+  await panel.getByRole("button", { name: "Set passcode" }).click();
+  await expect(
+    panel.getByText("Passcode set — cached reports are now encrypted."),
+  ).toBeVisible();
+  await expect(panel.getByLabel("Enable idle auto-lock")).not.toBeChecked();
+  await panel.getByLabel("Enable idle auto-lock").check();
+  await panel.getByLabel("Auto-lock timeout").selectOption("2");
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  // Warns one minute before locking.
+  await page.clock.fastForward(60_000);
+  await expect(page.getByText(warningText)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stay signed in" })).toBeVisible();
+
+  // Activity resets the timer.
+  await page.getByRole("button", { name: "Stay signed in" }).click();
+  await expect(page.getByText(warningText)).toBeHidden();
+  await page.clock.fastForward(30_000);
+  await expect(page.getByText(warningText)).toBeHidden();
+  await page.clock.fastForward(30_000);
+  await expect(page.getByText(warningText)).toBeVisible();
+
+  // Two idle minutes: locks the offline cache key, logs out and shows sign-in.
+  await page.clock.fastForward(60_000);
+  await expect.poll(() => logoutCalls.length).toBe(1);
+  await expect(
+    page.getByRole("button", { name: /Sign in to HealthVault/i }),
+  ).toBeVisible();
+  await expect(page.getByText("Offline cache locked")).toBeVisible();
+});
+
+test("idle auto-lock defers until an active report generation finishes", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.localStorage.setItem(
+      "healthvault-idle-lock",
+      JSON.stringify({ enabled: true, minutes: 2 }),
+    );
+  });
+
+  let signedIn = true;
+  let logoutCount = 0;
+  await page.route("**/api/auth/session", async (route, request) => {
+    if (request.method() === "POST") {
+      signedIn = true;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(SIGNED_IN_STATUS),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(
+        signedIn
+          ? SIGNED_IN_STATUS
+          : {
+              authenticated: false,
+              method: null,
+              token_configured: true,
+              expired: false,
+              reason: "missing",
+              expires_at: null,
+            },
+      ),
+    });
+  });
+  await page.route("**/api/auth/logout", async (route) => {
+    logoutCount += 1;
+    signedIn = false;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ signed_out: true, authenticated: false }),
+    });
+  });
+  await page.route("**/api/providers", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ providers: [PROVIDER] }),
+    });
+  });
+  await page.route("**/api/reports", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ reports: [] }),
+    });
+  });
+
+  let release: (() => void) | null = null;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/reports/generate/prov_001", async (route) => {
+    await gate;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        provider: { id: "prov_001", name: "Dr. Jane Smith" },
+        markdown_path: REPORT_PATH,
+        pdf_path: null,
+        html_path: null,
+        warning: null,
+        symptom_count: 1,
+        generated: "2026-12-17T16:00:00",
+        title: "Patient-Reported Symptom Summary & Clinical Terminology Reference",
+        disclaimer:
+          "Patient-Reported Symptom Summary & Clinical Terminology Reference — not a medical diagnosis.",
+      }),
+    });
+  });
+
+  await page.goto("/reports");
+  await expect(page.getByRole("heading", { name: "Dr. Jane Smith" })).toBeVisible();
+  await page.getByRole("button", { name: "Generate update report for Dr. Jane Smith" }).click();
+
+  // Idle timeout passes while generation is still in flight.
+  await page.clock.fastForward(60_000);
+  await expect(
+    page.getByText("Auto-lock in 1 minute — tap or type to stay signed in."),
+  ).toBeVisible();
+  await page.clock.fastForward(60_000);
+  expect(logoutCount).toBe(0);
+
+  // Finishing generation releases the inhibitor and the pending lock runs.
+  release?.();
+  await expect.poll(() => logoutCount).toBe(1);
+  await expect(
+    page.getByRole("button", { name: /Sign in to HealthVault/i }),
+  ).toBeVisible();
+});
+
+test("theme toggle switches light, dark and follows the system, persisted per device", async ({
+  page,
+}) => {
+  await mockSignedIn(page);
+  await page.emulateMedia({ colorScheme: "light" });
+
+  await page.goto("/capture");
+  await expect(page.getByRole("heading", { name: "Quick Brain-Dump Logger" })).toBeVisible();
+
+  const html = page.locator("html");
+  const bodyBg = () =>
+    page.evaluate(() => window.getComputedStyle(document.body).backgroundColor);
+
+  const themeSelect = page.getByLabel("Theme");
+  await expect(themeSelect).toBeVisible();
+  await expect(themeSelect).toHaveValue("system");
+  const box = await themeSelect.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+  // Follow system: the OS colour scheme decides.
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect.poll(bodyBg).toBe("rgb(11, 18, 32)");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await expect.poll(bodyBg).toBe("rgb(248, 250, 252)");
+
+  // Dark: chosen explicitly and remembered across reloads.
+  await themeSelect.selectOption("dark");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect.poll(bodyBg).toBe("rgb(11, 18, 32)");
+  expect(await page.evaluate(() => window.localStorage.getItem("healthvault-theme"))).toBe(
+    "dark",
+  );
+
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Quick Brain-Dump Logger" })).toBeVisible();
+  await expect(page.getByLabel("Theme")).toHaveValue("dark");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect.poll(bodyBg).toBe("rgb(11, 18, 32)");
+
+  // Light: chosen explicitly, even while the OS is dark.
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByLabel("Theme").selectOption("light");
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await expect.poll(bodyBg).toBe("rgb(248, 250, 252)");
+  expect(await page.evaluate(() => window.localStorage.getItem("healthvault-theme"))).toBe(
+    "light",
+  );
+
+  // Back to following the system.
+  await page.getByLabel("Theme").selectOption("system");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  expect(await page.evaluate(() => window.localStorage.getItem("healthvault-theme"))).toBe(
+    "system",
+  );
+});
+
+test("dark theme colors the navigation, Mind Map, Reports, Timeline, Capture and Search", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("healthvault-theme", "dark");
+  });
+  await mockSignedIn(page);
+
+  await page.route("**/api/graph", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        nodes: [{ id: "sym_1", type: "symptom", label: "Tingling in left fingers" }],
+        edges: [],
+        generated_at: "2026-12-17T16:00:00",
+        stale: false,
+        counts: {
+          nodes: 1,
+          edges: 0,
+          by_type: { symptom: 1 },
+          by_edge_type: {},
+        },
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("heading", { name: "Mind Map Explorer" })).toBeVisible();
+
+  // Navigation and header surfaces use the dark palette.
+  expect(
+    await page
+      .locator("body > header")
+      .evaluate((el) => window.getComputedStyle(el).backgroundColor),
+  ).toBe("rgba(30, 41, 59, 0.95)");
+  expect(
+    await page
+      .getByRole("link", { name: "Reports", exact: true })
+      .evaluate((el) => window.getComputedStyle(el).color),
+  ).toBe("rgb(203, 213, 225)");
+
+  // Mind Map surface and typed node.
+  const node = page.locator(".health-node");
+  await expect(node).toBeVisible();
+  expect(await node.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(59, 28, 28)",
+  );
+  expect(await node.evaluate((el) => window.getComputedStyle(el).borderColor)).toBe(
+    "rgb(248, 113, 113)",
+  );
+  expect(
+    await page
+      .locator(".react-flow")
+      .locator("xpath=..")
+      .evaluate((el) => window.getComputedStyle(el).backgroundColor),
+  ).toBe("rgb(30, 41, 59)");
+
+  // Reports panel surface.
+  await page.route("**/api/providers", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ providers: [PROVIDER] }),
+    });
+  });
+  await page.route("**/api/reports", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ reports: [] }),
+    });
+  });
+  await page.goto("/reports");
+  await expect(page.getByRole("heading", { name: "Upcoming providers" })).toBeVisible();
+  expect(
+    await page
+      .locator("label")
+      .filter({ hasText: "Embed linked photos" })
+      .evaluate((el) => window.getComputedStyle(el).backgroundColor),
+  ).toBe("rgb(30, 41, 59)");
+
+  // Timeline chart panel and dark chart strokes.
+  await page.route(/\/api\/timeline\?/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        months: 6,
+        start: "2026-06-17T12:00:00",
+        end: "2026-12-17T12:00:00",
+        symptom_count: 1,
+        medication_change_count: 0,
+        severity_points: [{ id: "sym_1", date: "2026-12-01T09:00:00", severity: 6 }],
+        medication_markers: [],
+        entries: [],
+      }),
+    });
+  });
+  await page.goto("/timeline");
+  await expect(page.getByTestId("timeline-chart")).toBeVisible();
+  expect(
+    await page.locator("figure").evaluate((el) => window.getComputedStyle(el).backgroundColor),
+  ).toBe("rgb(30, 41, 59)");
+  expect(
+    await page
+      .locator('[data-testid="timeline-chart"] line')
+      .first()
+      .evaluate((el) => window.getComputedStyle(el).stroke),
+  ).toBe("rgb(51, 65, 85)");
+
+  // Capture form inputs are dark, not browser-default white.
+  await page.goto("/capture");
+  const textInput = page.getByLabel("What's going on?");
+  await expect(textInput).toBeVisible();
+  expect(await textInput.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(15, 23, 42)",
+  );
+  expect(await textInput.evaluate((el) => window.getComputedStyle(el).color)).toBe(
+    "rgb(226, 232, 240)",
+  );
+
+  // Search highlights stay readable on the dark palette.
+  await page.route(/\/api\/search\?/, async (route, request) => {
+    const q = new URL(request.url()).searchParams.get("q") ?? "";
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        query: q,
+        terms: q.toLowerCase().split(/\s+/).filter(Boolean),
+        total: 1,
+        truncated: false,
+        counts: { symptom: 1, medication: 0, provider: 0, research: 0 },
+        results: [
+          {
+            id: "sym_1",
+            type: "symptom",
+            title: "Tingling in left fingers",
+            path: "01_Symptoms/2026-12-17-1430-tingling.md",
+            snippet: "Tingling in left fingers and flushed cheeks after lunch",
+            highlights: [{ start: 0, end: 8 }],
+          },
+        ],
+      }),
+    });
+  });
+  await page.goto("/search?q=tingling");
+  await expect(page.getByRole("heading", { name: "Tingling in left fingers" })).toBeVisible();
+  expect(
+    await page
+      .locator("mark")
+      .first()
+      .evaluate((el) => window.getComputedStyle(el).backgroundColor),
+  ).toBe("rgb(133, 77, 14)");
+});
+
+test("dark theme keeps Exam Room high contrast and printed wallet card black-on-white", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("healthvault-theme", "dark");
+  });
+  await mockSignedIn(page);
+  await page.route(/\/api\/reports\/content\?/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(REPORT_CONTENT),
+    });
+  });
+
+  await page.goto(`/exam?path=${encodeURIComponent(REPORT_PATH)}`);
+  await expect(page.getByRole("heading", { name: "Exam Room Mode" })).toBeVisible();
+  const article = page.locator("article");
+  await expect(article).toBeVisible();
+  expect(await article.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(30, 41, 59)",
+  );
+  expect(await article.evaluate((el) => window.getComputedStyle(el).color)).toBe(
+    "rgb(226, 232, 240)",
+  );
+
+  // The scripts drawer follows the dark palette too.
+  await page.getByRole("button", { name: "Advocacy & Charting Scripts" }).click();
+  const dialog = page.getByRole("dialog", { name: "Advocacy and charting scripts" });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(30, 41, 59)",
+  );
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  // High-contrast mode still forces black-on-white in dark theme.
+  const contrast = page.getByRole("button", { name: "High contrast mode" });
+  await contrast.click();
+  await expect(contrast).toHaveAttribute("aria-pressed", "true");
+  expect(await article.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(255, 255, 255)",
+  );
+  expect(await article.evaluate((el) => window.getComputedStyle(el).color)).toBe(
+    "rgb(0, 0, 0)",
+  );
+  await contrast.click();
+  await expect(contrast).toHaveAttribute("aria-pressed", "false");
+  expect(await article.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(30, 41, 59)",
+  );
+
+  // Wallet card: dark on screen, black-on-white when printed.
+  await page.route("**/api/card", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        generated_at: "2026-12-17T12:00:00",
+        vault_name: "HealthVault",
+        medications: [
+          {
+            id: "med_001",
+            name: "TestMed",
+            dosage: "25mg",
+            frequency: "Daily AM",
+            edit_path: "02_Medications/test-med.md",
+          },
+        ],
+        allergies: ["penicillin"],
+        emergency_contacts: [
+          {
+            name: "Alex Doe",
+            relation: "Partner",
+            phone: "+1 555 0199",
+            edit_path: "_system/emergency_contacts.md",
+          },
+        ],
+        contacts_exists: true,
+        contacts_path: "_system/emergency_contacts.md",
+        providers: [
+          {
+            id: "prov_002",
+            name: "Dr. Alex Smith",
+            phone: "+1 555 0134",
+            edit_path: "05_Providers/dr-alex-smith.md",
+          },
+        ],
+        warnings: [],
+        disclaimer: "Patient-reported — not a medical diagnosis.",
+      }),
+    });
+  });
+
+  await page.goto("/card");
+  await expect(page.getByRole("heading", { name: "Emergency wallet card" })).toBeVisible();
+  const card = page.locator(".wallet-card");
+  await expect(card).toBeVisible();
+  expect(await card.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(11, 18, 32)",
+  );
+  expect(await card.locator("h2").evaluate((el) => window.getComputedStyle(el).color)).toBe(
+    "rgb(248, 250, 252)",
+  );
+
+  await page.emulateMedia({ media: "print" });
+  await expect(page.locator("body > header")).toBeHidden();
+  expect(await card.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(255, 255, 255)",
+  );
+  expect(await card.locator("h2").evaluate((el) => window.getComputedStyle(el).color)).toBe(
+    "rgb(0, 0, 0)",
+  );
+  expect(
+    await card
+      .locator("svg.wallet-cross rect")
+      .first()
+      .evaluate((el) => window.getComputedStyle(el).fill),
+  ).toBe("rgb(220, 38, 38)");
+});
+
+test("adherence screen logs today's doses, switches Week/Month and charts 30 days", async ({
+  page,
+}) => {
+  await mockSignedIn(page);
+
+  const today = "2026-12-17";
+  let todayStatus: "taken" | "skipped" | null = null;
+  const checkinBodies: Record<string, unknown>[] = [];
+  const periods: string[] = [];
+
+  const chart = Array.from({ length: 30 }, (_, index) => {
+    const d = new Date(Date.UTC(2026, 10, 18 + index));
+    const date = d.toISOString().slice(0, 10);
+    const percent = date === "2026-12-16" ? 100 : 0;
+    return { date, taken: percent === 100 ? 1 : 0, expected: 1, percent };
+  });
+  const strip = (count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const d = new Date(Date.UTC(2026, 11, 17 - (count - 1 - index)));
+      const date = d.toISOString().slice(0, 10);
+      const status =
+        date === "2026-12-16"
+          ? "complete"
+          : date === today
+            ? todayStatus === "taken"
+              ? "complete"
+              : todayStatus === "skipped"
+                ? "partial"
+                : "pending"
+            : "missed";
+      return {
+        date,
+        status,
+        taken: status === "complete" ? 1 : 0,
+        skipped: status === "partial" ? 1 : 0,
+        expected: 1,
+      };
+    });
+
+  await page.route(/\/api\/adherence\?/, async (route, request) => {
+    const period = new URL(request.url()).searchParams.get("period") ?? "week";
+    periods.push(period);
+    const stripDays = strip(period === "month" ? 30 : 7);
+    const takenToday = todayStatus === "taken" ? 1 : 0;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        generated_at: "2026-12-17T12:00:00",
+        today,
+        period,
+        start: stripDays[0].date,
+        end: today,
+        window_start: "2026-11-18",
+        medications: [
+          {
+            id: "med_001",
+            name: "TestMed",
+            dosage: "25mg",
+            frequency: "Daily AM",
+            time_of_day: "Morning",
+            today_status: todayStatus,
+            today_at: todayStatus ? "2026-12-17T08:00:00" : null,
+            edit_path: "02_Medications/test-med.md",
+          },
+        ],
+        days: stripDays,
+        chart: chart.map((point) =>
+          point.date === today ? { ...point, taken: takenToday, percent: takenToday * 100 } : point,
+        ),
+        summaries: [
+          {
+            id: "med_001",
+            name: "TestMed",
+            dosage: "25mg",
+            frequency: "Daily AM",
+            taken: 1 + takenToday,
+            skipped: 0,
+            expected: 30,
+            percent: Math.round(((1 + takenToday) / 30) * 100),
+            edit_path: "02_Medications/test-med.md",
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route("**/api/adherence/checkin", async (route, request) => {
+    const body = request.postDataJSON() as Record<string, unknown>;
+    checkinBodies.push(body);
+    todayStatus = body.status as "taken" | "skipped" | null;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        med_id: body.med_id,
+        name: "TestMed",
+        date: body.date,
+        status: body.status,
+      }),
+    });
+  });
+
+  await page.goto("/adherence");
+  await expect(page.getByRole("heading", { name: "Medication adherence" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Week" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("link", { name: "Open card" })).toHaveAttribute("href", "/card");
+
+  // Today's row: time-of-day label and 44 px pill-shaped Taken/Skipped buttons.
+  const row = page.locator('[data-testid="adherence-row-med_001"]');
+  await expect(row).toBeVisible();
+  await expect(row.getByText("Morning")).toBeVisible();
+  const takenButton = row.getByRole("button", { name: "Taken: TestMed" });
+  const skippedButton = row.getByRole("button", { name: "Skipped: TestMed" });
+  await expect(takenButton).toHaveAttribute("aria-pressed", "false");
+  expect((await takenButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect((await skippedButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+  // Week strip: 7 days; completed day solid blue, missed day outlined red.
+  await expect(page.locator('[data-testid="adherence-calendar"] li')).toHaveCount(7);
+  const completeDay = page.locator('[data-testid="calendar-day-2026-12-16"]');
+  expect(await completeDay.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(37, 99, 235)",
+  );
+  const missedDay = page.locator('[data-testid="calendar-day-2026-12-15"]');
+  expect(await missedDay.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe(
+    "rgb(255, 255, 255)",
+  );
+  expect(await missedDay.evaluate((el) => window.getComputedStyle(el).borderTopColor)).toBe(
+    "rgb(239, 68, 68)",
+  );
+
+  // 30-day bar chart with percentage labels and per-medication summary.
+  await expect(page.getByTestId("adherence-chart")).toBeVisible();
+  await expect(page.locator('[data-testid="adherence-bar"]')).toHaveCount(30);
+  await expect(page.locator('[data-testid="adherence-bar-label"]').last()).toHaveText("0");
+  await expect(page.locator('[data-testid="adherence-summary-med_001"]')).toContainText("3%");
+
+  // Taken logs a check-in and reflects the taken state.
+  await takenButton.click();
+  await expect.poll(() => checkinBodies.length).toBe(1);
+  expect(checkinBodies[0]).toEqual({ med_id: "med_001", status: "taken", date: today });
+  await expect(takenButton).toHaveAttribute("aria-pressed", "true");
+  await expect(row.getByTestId("dose-status")).toContainText("Taken at");
+  await expect(page.locator('[data-testid="adherence-bar-label"]').last()).toHaveText("100");
+
+  // Tapping the active choice again clears the check-in.
+  await row.getByRole("button", { name: "Taken: TestMed" }).click();
+  await expect.poll(() => checkinBodies.length).toBe(2);
+  expect(checkinBodies[1]).toEqual({ med_id: "med_001", status: null, date: today });
+  await expect(row.getByRole("button", { name: "Taken: TestMed" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+
+  // Skipped logs the skipped state.
+  await row.getByRole("button", { name: "Skipped: TestMed" }).click();
+  await expect.poll(() => checkinBodies.length).toBe(3);
+  expect(checkinBodies[2]).toEqual({ med_id: "med_001", status: "skipped", date: today });
+  await expect(row.getByRole("button", { name: "Skipped: TestMed" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  // Month chip loads a 30-day calendar strip.
+  await page.getByRole("button", { name: "Month" }).click();
+  await expect(page.getByRole("button", { name: "Month" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator('[data-testid="adherence-calendar"] li')).toHaveCount(30);
+  expect(periods).toEqual(expect.arrayContaining(["week", "month"]));
+});
+
+test("adherence screen shows empty states for no active medications and no logged doses", async ({
+  page,
+}) => {
+  await mockSignedIn(page);
+  let hasMeds = false;
+
+  await page.route(/\/api\/adherence\?/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        generated_at: "2026-12-17T12:00:00",
+        today: "2026-12-17",
+        period: "week",
+        start: "2026-12-11",
+        end: "2026-12-17",
+        window_start: "2026-11-18",
+        medications: hasMeds
+          ? [
+              {
+                id: "med_001",
+                name: "TestMed",
+                dosage: "25mg",
+                frequency: "Daily AM",
+                time_of_day: "Morning",
+                today_status: null,
+                today_at: null,
+                edit_path: "02_Medications/test-med.md",
+              },
+            ]
+          : [],
+        days: hasMeds
+          ? [{ date: "2026-12-17", status: "pending", taken: 0, skipped: 0, expected: 1 }]
+          : [],
+        chart: Array.from({ length: 30 }, () => ({
+          date: "2026-12-17",
+          taken: 0,
+          expected: 0,
+          percent: 0,
+        })),
+        summaries: hasMeds
+          ? [
+              {
+                id: "med_001",
+                name: "TestMed",
+                dosage: "25mg",
+                frequency: "Daily AM",
+                taken: 0,
+                skipped: 0,
+                expected: 30,
+                percent: 0,
+                edit_path: "02_Medications/test-med.md",
+              },
+            ]
+          : [],
+      }),
+    });
+  });
+
+  await page.goto("/adherence");
+  await expect(page.getByText("No active medications to track yet")).toBeVisible();
+  await expect(page.locator('[data-testid="adherence-row-med_001"]')).toBeHidden();
+
+  // With an active medication but no check-ins, prompt to log the first dose.
+  hasMeds = true;
+  await page.reload();
+  await expect(page.locator('[data-testid="adherence-row-med_001"]')).toBeVisible();
+  await expect(page.getByTestId("adherence-empty")).toContainText("Log your first dose");
+  await expect(page.getByTestId("adherence-chart")).toBeHidden();
+});
